@@ -113,13 +113,32 @@
     stack.axis = UILayoutConstraintAxisVertical;
     stack.spacing = 16;
     stack.translatesAutoresizingMaskIntoConstraints = NO;
-    [self.view addSubview:stack];
 
-    UILayoutGuide *guide = self.view.safeAreaLayoutGuide;
+    self.navigationItem.rightBarButtonItem =
+        [[UIBarButtonItem alloc] initWithTitle:@"Export"
+                                         style:UIBarButtonItemStylePlain
+                                        target:self
+                                        action:@selector(exportLogs)];
+
+    UIScrollView *scroll = [[UIScrollView alloc] initWithFrame:CGRectZero];
+    scroll.translatesAutoresizingMaskIntoConstraints = NO;
+    scroll.alwaysBounceVertical = YES;
+    [self.view addSubview:scroll];
+    [scroll addSubview:stack];
+
+    UILayoutGuide *frame = scroll.frameLayoutGuide;
+    UILayoutGuide *content = scroll.contentLayoutGuide;
     [NSLayoutConstraint activateConstraints:@[
-        [stack.leadingAnchor constraintEqualToAnchor:guide.leadingAnchor constant:20],
-        [stack.trailingAnchor constraintEqualToAnchor:guide.trailingAnchor constant:-20],
-        [stack.topAnchor constraintEqualToAnchor:guide.topAnchor constant:24],
+        [scroll.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        [scroll.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+        [scroll.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor],
+        [scroll.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
+
+        [stack.leadingAnchor constraintEqualToAnchor:content.leadingAnchor constant:20],
+        [stack.trailingAnchor constraintEqualToAnchor:content.trailingAnchor constant:-20],
+        [stack.topAnchor constraintEqualToAnchor:content.topAnchor constant:24],
+        [stack.bottomAnchor constraintEqualToAnchor:content.bottomAnchor constant:-24],
+        [stack.widthAnchor constraintEqualToAnchor:frame.widthAnchor constant:-40],
     ]];
 
     [self refreshLastCase];
