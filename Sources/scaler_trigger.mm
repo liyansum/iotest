@@ -584,6 +584,34 @@ static IOSurfaceRef make_420f_src(uint32_t w) {
         @"IOSurfacePlaneInfo": @[ p0, p1, p2 ] });
 }
 
+static IOSurfaceRef make_420f_src_noabsorb(uint32_t w) {
+    // Two-plane source: chroma (p1) is the last plane, so the read-side
+    // stride overshoot leaves the source allocation.
+    uint32_t h = 16;
+    size_t p0sz = (size_t)w * h;
+    size_t p1sz = (size_t)(w / 2) * 8;
+    NSDictionary *p0 = @{ @"IOSurfacePlaneWidth": @(w), @"IOSurfacePlaneHeight": @(h),
+                          @"IOSurfacePlaneBytesPerRow": @(w), @"IOSurfacePlaneOffset": @0,
+                          @"IOSurfacePlaneSize": @(p0sz) };
+    NSDictionary *p1 = @{ @"IOSurfacePlaneWidth": @(w / 2), @"IOSurfacePlaneHeight": @8,
+                          @"IOSurfacePlaneBytesPerRow": @(w / 2), @"IOSurfacePlaneOffset": @(p0sz),
+                          @"IOSurfacePlaneSize": @(p1sz) };
+    return gIOSurfaceCreate((__bridge CFDictionaryRef)@{
+        @"IOSurfaceWidth": @(w), @"IOSurfaceHeight": @(h),
+        @"IOSurfacePixelFormat": @(0x34323066),
+        @"IOSurfacePlaneInfo": @[ p0, p1 ] });
+}
+
+static size_t count_u32_pattern(uint8_t *p, size_t n, uint32_t pat) {
+    size_t c = 0;
+    for (size_t i = 0; i + 4 <= n; i += 4) {
+        uint32_t v;
+        memcpy(&v, p + i, 4);
+        if (v == pat) c++;
+    }
+    return c;
+}
+
 static IOSurfaceRef make_420f_dst(uint32_t w) {
     uint32_t h = 4096;
     size_t p0sz = (size_t)w * h;
@@ -874,9 +902,179 @@ static int run_direct_cross(void) {
     return 0;
 }
 
+static int run_read_matrix(void) {
+    if (!load_iosurface()) return -1;
+    if (!gIOSurfaceGetID || !gIOSurfaceGetBaseAddressOfPlane) {
+        log_both("readmatrix: missing IOSurface plane symbols");
+        return -1;
+    }
+
+    io_service_t svc = 0;
+    io_connect_t conn = open_scaler_session(&svc);
+    if (!conn) return -1;
+
+    const uint32_t widths[] = { 1024, 4096 };
+    const uint32_t marker = 0xDEADBEEFu;
+
+    // Case A: source has an absorbing p2. The read overshoot from chroma p1
+    // should pull p2 bytes and the driver should copy them to destination.
+    for (size_t wi = 0; wi < sizeof(widths)/sizeof(widths[0]); wi++) {
+        uint32_t w = widths[wi];
+        IOSurfaceRef src = make_420f_src(w);
+        IOSurfaceRef dst = make_420f_dst(w);
+        if (!src || !dst) {
+            log_both("readmatrix: A create fail w=%u", w);
+            if (src) CFRelease(src);
+            if (dst) CFRelease(dst);
+            continue;
+        }
+        uint8_t *s0 = (uint8_t *)gIOSurfaceGetBaseAddressOfPlane(src, 0);
+        uint8_t *s1 = (uint8_t *)gIOSurfaceGetBaseAddressOfPlane(src, 1);
+        uint8_t *s2 = (uint8_t *)gIOSurfaceGetBaseAddressOfPlane(src, 2);
+        uint8_t *d0 = (uint8_t *)gIOSurfaceGetBaseAddressOfPlane(dst, 0);
+        uint8_t *d1 = (uint8_t *)gIOSurfaceGetBaseAddressOfPlane(dst, 1);
+        size_t p0sz = (size_t)w * 16, p1sz = (size_t)(w / 2) * 8, p2sz = (size_t)w * 2;
+        size_t dp0sz = (size_t)w * 4096, dp1sz = (size_t)(w / 2) * 2048;
+
+        gIOSurfaceLock(src, 0, NULL);
+        if (s0) memset(s0, 0x5A, p0sz);
+        if (s1) memset(s1, 0x5A, p1sz);
+        if (s2) for (size_t i = 0; i + 4 <= p2sz; i += 4) memcpy(s2 + i, &marker, 4);
+        gIOSurfaceUnlock(src, 0, NULL);
+        gIOSurfaceLock(dst, 0, NULL);
+        if (d0) memset(d0, 0xCC, dp0sz);
+        if (d1) memset(d1, 0xCC, dp1sz);
+        gIOSurfaceUnlock(dst, 0, NULL);
+
+        uint8_t q[0x1b0];
+        uint32_t cmd = 0;
+        build_transform_request(q, gIOSurfaceGetID(src), gIOSurfaceGetID(dst), (int32_t)w, 16, 4080);
+        mark_case("readA", "src-p2-absorb", (int64_t)w, 0, 0, 0);
+        kern_return_t kr = IOConnectCallStructMethod(conn, 1, q, sizeof(q), NULL, NULL);
+        log_case("readA", "src-p2-absorb", (int64_t)w, 0, 0, 0, kr, cmd);
+
+        if (kr == KERN_SUCCESS && d1) {
+            gIOSurfaceLock(dst, 0, NULL);
+            size_t hits = count_u32_pattern(d1, dp1sz, marker);
+            gIOSurfaceUnlock(dst, 0, NULL);
+            log_both("readmatrix: A w=%u marker_hits_dst_p1=%zu", w, hits);
+            if (hits > 0) log_both("readmatrix: READ OVERSHOOT CONFIRMED (source p2 -> destination) w=%u", w);
+        }
+        CFRelease(src);
+        CFRelease(dst);
+    }
+
+    // Case B: source has no absorbing p2. If the page after source p1 is
+    // mapped, the read overshoot leaks it into the destination.
+    for (size_t wi = 0; wi < sizeof(widths)/sizeof(widths[0]); wi++) {
+        uint32_t w = widths[wi];
+        IOSurfaceRef src = make_420f_src_noabsorb(w);
+        IOSurfaceRef dst = make_420f_dst(w);
+        if (!src || !dst) {
+            log_both("readmatrix: B create fail w=%u", w);
+            if (src) CFRelease(src);
+            if (dst) CFRelease(dst);
+            continue;
+        }
+        uint8_t *s0 = (uint8_t *)gIOSurfaceGetBaseAddressOfPlane(src, 0);
+        uint8_t *s1 = (uint8_t *)gIOSurfaceGetBaseAddressOfPlane(src, 1);
+        uint8_t *d1 = (uint8_t *)gIOSurfaceGetBaseAddressOfPlane(dst, 1);
+        size_t p0sz = (size_t)w * 16, p1sz = (size_t)(w / 2) * 8;
+        size_t dp1sz = (size_t)(w / 2) * 2048;
+
+        gIOSurfaceLock(src, 0, NULL);
+        if (s0) memset(s0, 0x5A, p0sz);
+        if (s1) memset(s1, 0x5A, p1sz);
+        gIOSurfaceUnlock(src, 0, NULL);
+        gIOSurfaceLock(dst, 0, NULL);
+        if (d1) memset(d1, 0xCC, dp1sz);
+        gIOSurfaceUnlock(dst, 0, NULL);
+
+        uint8_t q[0x1b0];
+        uint32_t cmd = 0;
+        build_transform_request(q, gIOSurfaceGetID(src), gIOSurfaceGetID(dst), (int32_t)w, 16, 4080);
+        mark_case("readB", "src-noabsorb", (int64_t)w, 0, 0, 0);
+        kern_return_t kr = IOConnectCallStructMethod(conn, 1, q, sizeof(q), NULL, NULL);
+        log_case("readB", "src-noabsorb", (int64_t)w, 0, 0, 0, kr, cmd);
+
+        if (kr == KERN_SUCCESS && d1) {
+            gIOSurfaceLock(dst, 0, NULL);
+            size_t odd = 0; long first = -1;
+            for (size_t i = 0; i < dp1sz; i++) {
+                if (d1[i] != 0x5A && d1[i] != 0xCC) {
+                    if (first < 0) first = (long)i;
+                    odd++;
+                }
+            }
+            log_both("readmatrix: B w=%u unexpected_bytes=%zu first=%ld", w, odd, first);
+            if (odd > 0) {
+                NSMutableString *hex = [NSMutableString string];
+                for (size_t i = (first >= 0 ? (size_t)first : 0); i < dp1sz && i < (size_t)(first + 32); i++)
+                    [hex appendFormat:@"%02x ", d1[i]];
+                log_both("readmatrix: B leaked head = %@", hex);
+            }
+            gIOSurfaceUnlock(dst, 0, NULL);
+        }
+        CFRelease(src);
+        CFRelease(dst);
+    }
+
+    // Case C: destination has no absorb plane; source is mapped too. Check
+    // whether the write overshoot lands in the source mapping.
+    for (size_t wi = 0; wi < sizeof(widths)/sizeof(widths[0]); wi++) {
+        uint32_t w = widths[wi];
+        IOSurfaceRef src = make_420f_src(w);
+        IOSurfaceRef dst = make_420f_dst_noabsorb(w);
+        if (!src || !dst) {
+            log_both("readmatrix: C create fail w=%u", w);
+            if (src) CFRelease(src);
+            if (dst) CFRelease(dst);
+            continue;
+        }
+        uint8_t *s0 = (uint8_t *)gIOSurfaceGetBaseAddressOfPlane(src, 0);
+        uint8_t *s1 = (uint8_t *)gIOSurfaceGetBaseAddressOfPlane(src, 1);
+        uint8_t *d0 = (uint8_t *)gIOSurfaceGetBaseAddressOfPlane(dst, 0);
+        uint8_t *d1 = (uint8_t *)gIOSurfaceGetBaseAddressOfPlane(dst, 1);
+        size_t p0sz = (size_t)w * 16, p1sz = (size_t)(w / 2) * 8;
+        size_t dp0sz = (size_t)w * 4096, dp1sz = (size_t)(w / 2) * 2048;
+
+        gIOSurfaceLock(src, 0, NULL);
+        if (s0) memset(s0, 0x5A, p0sz);
+        if (s1) memset(s1, 0x5A, p1sz);
+        gIOSurfaceUnlock(src, 0, NULL);
+        gIOSurfaceLock(dst, 0, NULL);
+        if (d0) memset(d0, 0xCC, dp0sz);
+        if (d1) memset(d1, 0xCC, dp1sz);
+        gIOSurfaceUnlock(dst, 0, NULL);
+
+        uint8_t q[0x1b0];
+        uint32_t cmd = 0;
+        build_transform_request(q, gIOSurfaceGetID(src), gIOSurfaceGetID(dst), (int32_t)w, 16, 4080);
+        mark_case("readC", "dst-noabsorb", (int64_t)w, 0, 0, 0);
+        kern_return_t kr = IOConnectCallStructMethod(conn, 1, q, sizeof(q), NULL, NULL);
+        log_case("readC", "dst-noabsorb", (int64_t)w, 0, 0, 0, kr, cmd);
+
+        if (kr == KERN_SUCCESS && s0) {
+            gIOSurfaceLock(src, 0, NULL);
+            size_t dirty = 0; long first = -1;
+            for (size_t i = 0; i < p0sz; i++) if (s0[i] != 0x5A) { if (first < 0) first = (long)i; dirty++; }
+            log_both("readmatrix: C w=%u src_dirty=%zu first=%ld", w, dirty, first);
+            if (dirty > 0) log_both("readmatrix: DEST->SOURCE OOB WRITE CONFIRMED w=%u", w);
+            gIOSurfaceUnlock(src, 0, NULL);
+        }
+        CFRelease(src);
+        CFRelease(dst);
+    }
+
+    IOServiceClose(conn);
+    IOObjectRelease(svc);
+    return 0;
+}
+
 int run_scaler_probe(int full) {
     if (full == 5) return run_direct_probe();
     if (full == 6) return run_direct_cross();
+    if (full == 7) return run_read_matrix();
 
     BOOL ios_ok = load_iosurface();
     BOOL acc_ok = load_accelerator();

@@ -10,6 +10,8 @@
 @property (nonatomic, strong) UIButton *cropButton;
 @property (nonatomic, strong) UIButton *directButton;
 @property (nonatomic, strong) UIButton *crossButton;
+@property (nonatomic, strong) UIButton *readButton;
+@property (nonatomic, strong) UIButton *exportButton;
 @property (nonatomic, strong) UIButton *fullButton;
 @end
 
@@ -68,12 +70,20 @@
     [self.crossButton setTitle:@"Run direct cross-surface" forState:UIControlStateNormal];
     [self.crossButton addTarget:self action:@selector(runCross) forControlEvents:UIControlEventTouchUpInside];
 
+    self.readButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    [self.readButton setTitle:@"Run read/leak matrix" forState:UIControlStateNormal];
+    [self.readButton addTarget:self action:@selector(runReadMatrix) forControlEvents:UIControlEventTouchUpInside];
+
+    self.exportButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    [self.exportButton setTitle:@"Export logs" forState:UIControlStateNormal];
+    [self.exportButton addTarget:self action:@selector(exportLogs) forControlEvents:UIControlEventTouchUpInside];
+
     self.fullButton = [UIButton buttonWithType:UIButtonTypeSystem];
     [self.fullButton setTitle:@"Run full matrix (may panic)" forState:UIControlStateNormal];
     [self.fullButton addTarget:self action:@selector(confirmFull) forControlEvents:UIControlEventTouchUpInside];
 
     UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:
-                          @[ title, note, self.statusLabel, self.safeButton, self.targetedButton, self.tileButton, self.cropButton, self.directButton, self.crossButton, self.fullButton, self.lastCaseLabel ]];
+                          @[ title, note, self.statusLabel, self.safeButton, self.targetedButton, self.tileButton, self.cropButton, self.directButton, self.crossButton, self.readButton, self.exportButton, self.fullButton, self.lastCaseLabel ]];
     stack.axis = UILayoutConstraintAxisVertical;
     stack.spacing = 16;
     stack.translatesAutoresizingMaskIntoConstraints = NO;
@@ -120,6 +130,37 @@
     [self runProbe:6];
 }
 
+- (void)runReadMatrix {
+    [self runProbe:7];
+}
+
+- (void)exportLogs {
+    NSArray *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
+    NSString *dir = docs.firstObject;
+    NSMutableArray *items = [NSMutableArray array];
+    for (NSString *name in @[ @"cases.log", @"last_case.txt" ]) {
+        NSString *p = [dir stringByAppendingPathComponent:name];
+        if ([[NSFileManager defaultManager] fileExistsAtPath:p]) {
+            [items addObject:[NSURL fileURLWithPath:p]];
+        }
+    }
+    if (items.count == 0) {
+        UIAlertController *a = [UIAlertController alertControllerWithTitle:@"No logs"
+                                                                   message:@"cases.log / last_case.txt not found."
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+        [a addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
+        [self presentViewController:a animated:YES completion:nil];
+        return;
+    }
+    UIActivityViewController *vc = [[UIActivityViewController alloc] initWithActivityItems:items
+                                                                     applicationActivities:nil];
+    if (vc.popoverPresentationController) {
+        vc.popoverPresentationController.sourceView = self.view;
+        vc.popoverPresentationController.sourceRect = self.view.bounds;
+    }
+    [self presentViewController:vc animated:YES completion:nil];
+}
+
 - (void)confirmFull {
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Full matrix"
                                                                    message:@"This will exercise malformed crop layouts and may panic the device. Continue?"
@@ -138,8 +179,9 @@
     self.cropButton.enabled = NO;
     self.directButton.enabled = NO;
     self.crossButton.enabled = NO;
+    self.readButton.enabled = NO;
     self.fullButton.enabled = NO;
-    NSString *name = mode == 0 ? @"safe test" : (mode == 1 ? @"field sweep" : (mode == 3 ? @"tile targeted" : (mode == 4 ? @"crop 0x100000" : (mode == 5 ? @"direct IOKit" : (mode == 6 ? @"direct cross" : @"full matrix")))));
+    NSString *name = mode == 0 ? @"safe test" : (mode == 1 ? @"field sweep" : (mode == 3 ? @"tile targeted" : (mode == 4 ? @"crop 0x100000" : (mode == 5 ? @"direct IOKit" : (mode == 6 ? @"direct cross" : (mode == 7 ? @"read/leak matrix" : @"full matrix"))))));
     self.statusLabel.text = [NSString stringWithFormat:@"running %@...", name];
 
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -152,6 +194,7 @@
             self.cropButton.enabled = YES;
             self.directButton.enabled = YES;
             self.crossButton.enabled = YES;
+            self.readButton.enabled = YES;
             self.fullButton.enabled = YES;
             [self refreshLastCase];
         });
