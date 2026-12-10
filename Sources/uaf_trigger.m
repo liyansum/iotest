@@ -335,6 +335,54 @@ static int deliveryProbe(void) {
     return total;
 }
 
+// Zero-risk service accessibility probe: IOServiceOpen/Close only, no methods.
+// The scaler is the control (known openable in this environment).
+static int runOpenProbe(void) {
+    const char *names[] = {
+        "AppleM2ScalerCSCDriver",
+        "AppleAVD",
+        "AppleAVE2",
+        "IOAVD",
+        "AppleAVDUserClient",
+        NULL
+    };
+    for (int n = 0; names[n]; n++) {
+        CFMutableDictionaryRef m = IOServiceMatching(names[n]);
+        if (!m) {
+            ULog(@"open probe: IOServiceMatching(%s) -> NULL", names[n]);
+            continue;
+        }
+        io_iterator_t it = 0;
+        kern_return_t kr = IOServiceGetMatchingServices(kIOMainPortDefault, m, &it);
+        if (kr != KERN_SUCCESS || !it) {
+            ULog(@"open probe: %s no match (kr=%#x)", names[n], (uint32_t)kr);
+            continue;
+        }
+        io_object_t first = 0, o;
+        int count = 0;
+        while ((o = IOIteratorNext(it))) {
+            if (!first) first = o; else IOObjectRelease(o);
+            count++;
+        }
+        IOObjectRelease(it);
+        if (!first) {
+            ULog(@"open probe: %s instances=0", names[n]);
+            continue;
+        }
+        ULog(@"open probe: %s instances=%d", names[n], count);
+        for (uint32_t type = 0; type < 4; type++) {
+            io_connect_t conn = 0;
+            kern_return_t r = IOServiceOpen(first, mach_task_self(), type, &conn);
+            ULog(@"  open %s type=%u -> %#x %s", names[n], type, (uint32_t)r,
+                 rcName((uint32_t)r));
+            if (r == KERN_SUCCESS) IOServiceClose(conn);
+        }
+        IOObjectRelease(first);
+        uafBreadcrumb([NSString stringWithFormat:@"open probe %s done", names[n]]);
+    }
+    return 0;
+}
+
 // Silent-UAF detector for no-MTE devices.
 // A live async registration owns a send right to the wake port. On a clean
 // teardown that reference is released, so no message can arrive after
@@ -479,6 +527,8 @@ int run_uaf_probe(int mode) {
         if (mode == 0) {
             int shape = calibrate();
             rc = shape >= 0 ? shape : -1;
+        } else if (mode == 4) {
+            rc = runOpenProbe();
         } else if (mode == 3) {
             // deterministic state-machine check + silent-UAF detector
             stateMachineTest();

@@ -19,6 +19,7 @@
 @property (nonatomic, strong) UIButton *uafCalButton;
 @property (nonatomic, strong) UIButton *uafButton;
 @property (nonatomic, strong) UIButton *uafDetectButton;
+@property (nonatomic, strong) UIButton *openProbeButton;
 @end
 
 @implementation ViewController
@@ -108,8 +109,12 @@
     [self.uafDetectButton setTitle:@"UAF detect (post-close wake port)" forState:UIControlStateNormal];
     [self.uafDetectButton addTarget:self action:@selector(runUafDetect) forControlEvents:UIControlEventTouchUpInside];
 
+    self.openProbeButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    [self.openProbeButton setTitle:@"Kext open probe (AVD/AVE)" forState:UIControlStateNormal];
+    [self.openProbeButton addTarget:self action:@selector(runOpenProbe) forControlEvents:UIControlEventTouchUpInside];
+
     UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:
-                          @[ title, note, self.statusLabel, self.safeButton, self.targetedButton, self.tileButton, self.cropButton, self.directButton, self.crossButton, self.readButton, self.readAButton, self.metaButton, self.uafCalButton, self.uafButton, self.uafDetectButton, self.exportButton, self.fullButton, self.lastCaseLabel ]];
+                          @[ title, note, self.statusLabel, self.safeButton, self.targetedButton, self.tileButton, self.cropButton, self.directButton, self.crossButton, self.readButton, self.readAButton, self.metaButton, self.uafCalButton, self.uafButton, self.uafDetectButton, self.openProbeButton, self.exportButton, self.fullButton, self.lastCaseLabel ]];
     stack.axis = UILayoutConstraintAxisVertical;
     stack.spacing = 16;
     stack.translatesAutoresizingMaskIntoConstraints = NO;
@@ -233,6 +238,10 @@
     [self runUaf:3];
 }
 
+- (void)runOpenProbe {
+    [self runUaf:4];
+}
+
 - (void)confirmUaf {
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"IOSurface UAF (lockdeg)"
                                                                    message:@"Registers selector 17, hammers IOSurfaceLock/Unlock, then closes the connection to race the notify-registry teardown. This is the public CVE-2026-112477 trigger and may panic the device. Continue?"
@@ -258,7 +267,10 @@
     self.uafCalButton.enabled = NO;
     self.uafButton.enabled = NO;
     self.uafDetectButton.enabled = NO;
-    NSString *uafName = mode == 0 ? @"UAF calibrate" : (mode == 3 ? @"UAF detect (state machine + post-close)" : @"IOSurface UAF lockdeg");
+    self.openProbeButton.enabled = NO;
+    NSString *uafName = mode == 0 ? @"UAF calibrate"
+                       : (mode == 3 ? @"UAF detect (state machine + post-close)"
+                       : (mode == 4 ? @"kext open probe (AVD/AVE)" : @"IOSurface UAF lockdeg"));
     self.statusLabel.text = [NSString stringWithFormat:@"running %@...", uafName];
 
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -278,6 +290,7 @@
             self.uafCalButton.enabled = YES;
             self.uafButton.enabled = YES;
             self.uafDetectButton.enabled = YES;
+            self.openProbeButton.enabled = YES;
             [self refreshLastCase];
         });
     });
