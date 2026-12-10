@@ -11,6 +11,7 @@
 @property (nonatomic, strong) UIButton *directButton;
 @property (nonatomic, strong) UIButton *crossButton;
 @property (nonatomic, strong) UIButton *readButton;
+@property (nonatomic, strong) UIButton *readAButton;
 @property (nonatomic, strong) UIButton *exportButton;
 @property (nonatomic, strong) UIButton *fullButton;
 @end
@@ -74,6 +75,10 @@
     [self.readButton setTitle:@"Run read/leak matrix" forState:UIControlStateNormal];
     [self.readButton addTarget:self action:@selector(runReadMatrix) forControlEvents:UIControlEventTouchUpInside];
 
+    self.readAButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    [self.readAButton setTitle:@"Run read A (1024 + p3 4096)" forState:UIControlStateNormal];
+    [self.readAButton addTarget:self action:@selector(runReadA) forControlEvents:UIControlEventTouchUpInside];
+
     self.exportButton = [UIButton buttonWithType:UIButtonTypeSystem];
     [self.exportButton setTitle:@"Export logs" forState:UIControlStateNormal];
     [self.exportButton addTarget:self action:@selector(exportLogs) forControlEvents:UIControlEventTouchUpInside];
@@ -83,7 +88,7 @@
     [self.fullButton addTarget:self action:@selector(confirmFull) forControlEvents:UIControlEventTouchUpInside];
 
     UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:
-                          @[ title, note, self.statusLabel, self.safeButton, self.targetedButton, self.tileButton, self.cropButton, self.directButton, self.crossButton, self.readButton, self.exportButton, self.fullButton, self.lastCaseLabel ]];
+                          @[ title, note, self.statusLabel, self.safeButton, self.targetedButton, self.tileButton, self.cropButton, self.directButton, self.crossButton, self.readButton, self.readAButton, self.exportButton, self.fullButton, self.lastCaseLabel ]];
     stack.axis = UILayoutConstraintAxisVertical;
     stack.spacing = 16;
     stack.translatesAutoresizingMaskIntoConstraints = NO;
@@ -134,6 +139,10 @@
     [self runProbe:7];
 }
 
+- (void)runReadA {
+    [self runProbe:8];
+}
+
 - (void)exportLogs {
     NSArray *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
     NSString *dir = docs.firstObject;
@@ -180,8 +189,9 @@
     self.directButton.enabled = NO;
     self.crossButton.enabled = NO;
     self.readButton.enabled = NO;
+    self.readAButton.enabled = NO;
     self.fullButton.enabled = NO;
-    NSString *name = mode == 0 ? @"safe test" : (mode == 1 ? @"field sweep" : (mode == 3 ? @"tile targeted" : (mode == 4 ? @"crop 0x100000" : (mode == 5 ? @"direct IOKit" : (mode == 6 ? @"direct cross" : (mode == 7 ? @"read/leak matrix" : @"full matrix"))))));
+    NSString *name = mode == 0 ? @"safe test" : (mode == 1 ? @"field sweep" : (mode == 3 ? @"tile targeted" : (mode == 4 ? @"crop 0x100000" : (mode == 5 ? @"direct IOKit" : (mode == 6 ? @"direct cross" : (mode == 7 ? @"read/leak matrix" : (mode == 8 ? @"read A p3" : @"full matrix")))))));
     self.statusLabel.text = [NSString stringWithFormat:@"running %@...", name];
 
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -195,6 +205,7 @@
             self.directButton.enabled = YES;
             self.crossButton.enabled = YES;
             self.readButton.enabled = YES;
+            self.readAButton.enabled = YES;
             self.fullButton.enabled = YES;
             [self refreshLastCase];
         });
