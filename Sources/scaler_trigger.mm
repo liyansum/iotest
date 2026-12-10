@@ -13,7 +13,6 @@
 
 #import "scaler_trigger.h"
 #import <Foundation/Foundation.h>
-#import <IOSurface/IOSurface.h>
 #import <CoreFoundation/CoreFoundation.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <IOKit/IOKitLib.h>
@@ -24,7 +23,11 @@
 #import <stdio.h>
 #import <string.h>
 
+typedef struct __IOSurface *IOSurfaceRef;
 typedef struct __IOSurfaceAccelerator *IOSurfaceAcceleratorRef;
+
+typedef IOSurfaceRef (*IOSurfaceCreateFn)(CFDictionaryRef);
+static IOSurfaceCreateFn gIOSurfaceCreate = NULL;
 
 typedef IOReturn (*IOSurfaceAcceleratorCreateFn)(CFAllocatorRef, CFDictionaryRef, IOSurfaceAcceleratorRef *);
 typedef IOReturn (*IOSurfaceAcceleratorTransformFn)(IOSurfaceAcceleratorRef, IOSurfaceRef, IOSurfaceRef,
@@ -32,6 +35,30 @@ typedef IOReturn (*IOSurfaceAcceleratorTransformFn)(IOSurfaceAcceleratorRef, IOS
 
 static IOSurfaceAcceleratorCreateFn gCreate = NULL;
 static IOSurfaceAcceleratorTransformFn gTransform = NULL;
+
+static BOOL load_iosurface(void) {
+    if (gIOSurfaceCreate) return YES;
+    const char *paths[] = {
+        "/System/Library/Frameworks/IOSurface.framework/IOSurface",
+        "/System/Library/PrivateFrameworks/IOSurface.framework/IOSurface",
+        "IOSurface.framework/IOSurface",
+    };
+    void *h = NULL;
+    for (size_t i = 0; i < sizeof(paths)/sizeof(paths[0]); i++) {
+        h = dlopen(paths[i], RTLD_NOW);
+        if (h) break;
+    }
+    if (!h) {
+        fprintf(stderr, "[-] dlopen IOSurface: %s\n", dlerror());
+        return NO;
+    }
+    gIOSurfaceCreate = (IOSurfaceCreateFn)dlsym(h, "IOSurfaceCreate");
+    if (!gIOSurfaceCreate) {
+        fprintf(stderr, "[-] dlsym IOSurfaceCreate failed\n");
+        return NO;
+    }
+    return YES;
+}
 
 static BOOL load_accelerator(void) {
     if (gCreate && gTransform) return YES;
@@ -61,14 +88,14 @@ static BOOL load_accelerator(void) {
 static IOSurfaceRef make_surface(uint32_t w, uint32_t h, uint32_t fmt, size_t alloc,
                                  NSDictionary *extra_top, NSArray *plane_info) {
     NSMutableDictionary *d = [NSMutableDictionary dictionary];
-    d[(__bridge id)kIOSurfaceWidth] = @(w);
-    d[(__bridge id)kIOSurfaceHeight] = @(h);
-    d[(__bridge id)kIOSurfaceBytesPerRow] = @(w * 4);
-    d[(__bridge id)kIOSurfaceAllocSize] = @(alloc);
-    d[(__bridge id)kIOSurfacePixelFormat] = @(fmt);
-    if (plane_info) d[(__bridge id)kIOSurfacePlaneInfo] = plane_info;
+    d[@"IOSurfaceWidth"] = @(w);
+    d[@"IOSurfaceHeight"] = @(h);
+    d[@"IOSurfaceBytesPerRow"] = @(w * 4);
+    d[@"IOSurfaceAllocSize"] = @(alloc);
+    d[@"IOSurfacePixelFormat"] = @(fmt);
+    if (plane_info) d[@"IOSurfacePlaneInfo"] = plane_info;
     if (extra_top) [d addEntriesFromDictionary:extra_top];
-    IOSurfaceRef s = IOSurfaceCreate((__bridge CFDictionaryRef)d);
+    IOSurfaceRef s = gIOSurfaceCreate((__bridge CFDictionaryRef)d);
     if (!s) fprintf(stderr, "[-] IOSurfaceCreate failed w=%u h=%u fmt=%c%c%c%c alloc=%zu\n",
                     w, h, (fmt >> 24) & 0xff, (fmt >> 16) & 0xff, (fmt >> 8) & 0xff, fmt & 0xff, alloc);
     return s;
@@ -76,11 +103,11 @@ static IOSurfaceRef make_surface(uint32_t w, uint32_t h, uint32_t fmt, size_t al
 
 static NSDictionary *plane_dict(uint32_t w, uint32_t h, uint32_t bpr, uint64_t off, uint64_t size) {
     return @{
-        (__bridge id)kIOSurfacePlaneWidth: @(w),
-        (__bridge id)kIOSurfacePlaneHeight: @(h),
-        (__bridge id)kIOSurfacePlaneBytesPerRow: @(bpr),
-        (__bridge id)kIOSurfacePlaneOffset: @(off),
-        (__bridge id)kIOSurfacePlaneSize: @(size),
+        @"IOSurfacePlaneWidth": @(w),
+        @"IOSurfacePlaneHeight": @(h),
+        @"IOSurfacePlaneBytesPerRow": @(bpr),
+        @"IOSurfacePlaneOffset": @(off),
+        @"IOSurfacePlaneSize": @(size),
     };
 }
 
@@ -216,7 +243,7 @@ static void probe_tile_offsets(IOSurfaceAcceleratorRef acc, IOSurfaceRef src) {
 }
 
 int run_scaler_probe(int full) {
-    if (!load_accelerator()) return -1;
+    if (!load_iosurface() || !load_accelerator()) return -1;
 
     IOSurfaceAcceleratorRef acc = NULL;
     IOReturn kr = gCreate(kCFAllocatorDefault, NULL, &acc);
