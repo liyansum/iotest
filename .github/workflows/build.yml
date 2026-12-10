@@ -1,0 +1,40 @@
+name: build-scaler-probe
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build unsigned app
+        run: |
+          xcodebuild \
+            -project ScalerProbe.xcodeproj \
+            -scheme ScalerProbe \
+            -sdk iphoneos \
+            -configuration Release \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            build
+
+      - name: Package unsigned IPA
+        run: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/ScalerProbe.app Payload/
+          zip -r ScalerProbe.ipa Payload
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ScalerProbe-ipa
+          path: ScalerProbe.ipa
