@@ -20,7 +20,7 @@ jobs:
         run: |
           xcodebuild \
             -project ScalerProbe.xcodeproj \
-            -scheme ScalerProbe \
+            -target ScalerProbe \
             -sdk iphoneos \
             -configuration Release \
             -derivedDataPath build \

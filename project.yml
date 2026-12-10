@@ -10,6 +10,9 @@ targets:
     platform: iOS
     sources:
       - path: Sources
+    dependencies:
+      - sdk: IOSurface.framework
+      - sdk: IOKit.framework
     settings:
       base:
         INFOPLIST_FILE: Resources/Info.plist
