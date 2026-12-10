@@ -5,6 +5,7 @@
 @property (nonatomic, strong) UILabel *statusLabel;
 @property (nonatomic, strong) UILabel *lastCaseLabel;
 @property (nonatomic, strong) UIButton *safeButton;
+@property (nonatomic, strong) UIButton *targetedButton;
 @property (nonatomic, strong) UIButton *fullButton;
 @end
 
@@ -22,7 +23,7 @@
     title.textAlignment = NSTextAlignmentCenter;
 
     UILabel *note = [[UILabel alloc] init];
-    note.text = @"Safe test first. Full matrix may panic the device.\nAfter a reboot, reopen this app or check Files > ScalerProbe > last_case.txt.";
+    note.text = @"Safe test first. Targeted uses the CGRect layout with edge/out-of-range y offsets and waits for completion. Full matrix may panic.\nAfter a reboot, check Files > ScalerProbe > last_case.txt or cases.log.";
     note.font = [UIFont systemFontOfSize:13];
     note.textColor = [UIColor secondaryLabelColor];
     note.numberOfLines = 0;
@@ -43,12 +44,16 @@
     [self.safeButton setTitle:@"Run safe test" forState:UIControlStateNormal];
     [self.safeButton addTarget:self action:@selector(runSafe) forControlEvents:UIControlEventTouchUpInside];
 
+    self.targetedButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    [self.targetedButton setTitle:@"Run targeted CGRect offsets" forState:UIControlStateNormal];
+    [self.targetedButton addTarget:self action:@selector(runTargeted) forControlEvents:UIControlEventTouchUpInside];
+
     self.fullButton = [UIButton buttonWithType:UIButtonTypeSystem];
-    [self.fullButton setTitle:@"Run full matrix" forState:UIControlStateNormal];
+    [self.fullButton setTitle:@"Run full matrix (may panic)" forState:UIControlStateNormal];
     [self.fullButton addTarget:self action:@selector(confirmFull) forControlEvents:UIControlEventTouchUpInside];
 
     UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:
-                          @[ title, note, self.statusLabel, self.safeButton, self.fullButton, self.lastCaseLabel ]];
+                          @[ title, note, self.statusLabel, self.safeButton, self.targetedButton, self.fullButton, self.lastCaseLabel ]];
     stack.axis = UILayoutConstraintAxisVertical;
     stack.spacing = 16;
     stack.translatesAutoresizingMaskIntoConstraints = NO;
@@ -75,27 +80,34 @@
     [self runProbe:0];
 }
 
+- (void)runTargeted {
+    [self runProbe:1];
+}
+
 - (void)confirmFull {
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Full matrix"
-                                                                   message:@"This will exercise out-of-bounds IOSurface parameters and may panic the device. Continue?"
+                                                                   message:@"This will exercise malformed crop layouts and may panic the device. Continue?"
                                                             preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
     [alert addAction:[UIAlertAction actionWithTitle:@"Run" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
-        [self runProbe:1];
+        [self runProbe:2];
     }]];
     [self presentViewController:alert animated:YES completion:nil];
 }
 
-- (void)runProbe:(int)full {
+- (void)runProbe:(int)mode {
     self.safeButton.enabled = NO;
+    self.targetedButton.enabled = NO;
     self.fullButton.enabled = NO;
-    self.statusLabel.text = full ? @"running full matrix..." : @"running safe test...";
+    NSString *name = mode == 0 ? @"safe test" : (mode == 1 ? @"targeted CGRect offsets" : @"full matrix");
+    self.statusLabel.text = [NSString stringWithFormat:@"running %@...", name];
 
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        int r = run_scaler_probe(full);
+        int r = run_scaler_probe(mode);
         dispatch_async(dispatch_get_main_queue(), ^{
-            self.statusLabel.text = [NSString stringWithFormat:@"run_scaler_probe(%d) = %d", full, r];
+            self.statusLabel.text = [NSString stringWithFormat:@"run_scaler_probe(%d) = %d", mode, r];
             self.safeButton.enabled = YES;
+            self.targetedButton.enabled = YES;
             self.fullButton.enabled = YES;
             [self refreshLastCase];
         });

@@ -16,11 +16,13 @@
 #import <CoreFoundation/CoreFoundation.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <IOKit/IOKitLib.h>
+#import <dispatch/dispatch.h>
 #import <dlfcn.h>
 #import <mach/mach.h>
 #import <unistd.h>
 #import <stdint.h>
 #import <stdio.h>
+#import <stdarg.h>
 #import <string.h>
 
 typedef struct __IOSurface *IOSurfaceRef;
@@ -35,6 +37,21 @@ typedef IOReturn (*IOSurfaceAcceleratorTransformFn)(IOSurfaceAcceleratorRef, IOS
 
 static IOSurfaceAcceleratorCreateFn gCreate = NULL;
 static IOSurfaceAcceleratorTransformFn gTransform = NULL;
+
+typedef void (*IOSurfaceAcceleratorCompletionCallback)(void *refcon, IOReturn status, void *refcon2);
+typedef struct {
+    IOSurfaceAcceleratorCompletionCallback callback;
+    void *refcon;
+    void *refcon2;
+} IOSurfaceAcceleratorCompletion;
+
+static dispatch_semaphore_t gCompletionSem = NULL;
+static IOSurfaceAcceleratorCompletion gCompletion;
+
+static void completion_cb(void *refcon, IOReturn status, void *refcon2) {
+    (void)refcon; (void)status; (void)refcon2;
+    if (gCompletionSem) dispatch_semaphore_signal(gCompletionSem);
+}
 
 static BOOL load_iosurface(void) {
     if (gIOSurfaceCreate) return YES;
@@ -118,12 +135,33 @@ typedef struct { uint32_t sx, sy, sw, sh, dx, dy, dw, dh; } CropU32_8;   // 32 b
 typedef struct { int64_t  sx, sy, sw, sh, dx, dy, dw, dh; } CropI64_8;   // 64 bytes
 typedef struct { uint32_t x, y, w, h; } CropU32_4;                       // 16 bytes
 
+static NSString *documents_path(NSString *name) {
+    NSArray *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
+    if (docs.count == 0) return nil;
+    return [docs[0] stringByAppendingPathComponent:name];
+}
+
+static void append_case_line(const char *fmt, ...) {
+    @autoreleasepool {
+        NSString *path = documents_path(@"cases.log");
+        if (!path) return;
+        FILE *f = fopen(path.fileSystemRepresentation, "a");
+        if (!f) return;
+        va_list ap;
+        va_start(ap, fmt);
+        vfprintf(f, fmt, ap);
+        va_end(ap);
+        fflush(f);
+        fsync(fileno(f));
+        fclose(f);
+    }
+}
+
 static void mark_case(const char *tag, const char *layout, int64_t off,
                       uint32_t alloc, uint32_t bpr, uint32_t rows) {
     @autoreleasepool {
-        NSArray *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
-        if (docs.count == 0) return;
-        NSString *path = [docs[0] stringByAppendingPathComponent:@"last_case.txt"];
+        NSString *path = documents_path(@"last_case.txt");
+        if (!path) return;
         FILE *f = fopen(path.fileSystemRepresentation, "w");
         if (!f) return;
         fprintf(f, "%s %s off=0x%llx alloc=0x%x bpr=0x%x rows=%u\n",
@@ -132,6 +170,8 @@ static void mark_case(const char *tag, const char *layout, int64_t off,
         fsync(fileno(f));
         fclose(f);
     }
+    append_case_line("start %s %s off=0x%llx alloc=0x%x bpr=0x%x rows=%u\n",
+                     tag, layout, (unsigned long long)off, alloc, bpr, rows);
 }
 
 static void log_case(const char *tag, const char *layout, int64_t off, uint32_t alloc,
@@ -139,12 +179,28 @@ static void log_case(const char *tag, const char *layout, int64_t off, uint32_t 
     fprintf(stderr, "[case] %s layout=%s off=0x%llx alloc=0x%x bpr=0x%x rows=%u -> kr=0x%x cmd=%u\n",
             tag, layout, (unsigned long long)off, alloc, bpr, mb_rows, kr, cmd);
     fflush(stderr);
+    append_case_line("result %s %s off=0x%llx kr=0x%x cmd=%u\n",
+                     tag, layout, (unsigned long long)off, kr, cmd);
 }
 
 static IOReturn call_transform(IOSurfaceAcceleratorRef acc, IOSurfaceRef src, IOSurfaceRef dst,
                                void *crop, uint32_t *cmd) {
+    if (!gCompletionSem) gCompletionSem = dispatch_semaphore_create(0);
     NSDictionary *opts = @{};
-    return gTransform(acc, src, dst, (__bridge CFDictionaryRef)opts, crop, NULL, NULL, cmd);
+    gCompletion.callback = completion_cb;
+    gCompletion.refcon = NULL;
+    gCompletion.refcon2 = NULL;
+    IOReturn kr = gTransform(acc, src, dst, (__bridge CFDictionaryRef)opts, crop,
+                             &gCompletion, NULL, cmd);
+    if (kr == kIOReturnSuccess) {
+        long timed_out = dispatch_semaphore_wait(gCompletionSem,
+            dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)));
+        if (timed_out) {
+            fprintf(stderr, "[warn] completion wait timed out\n");
+            fflush(stderr);
+        }
+    }
+    return kr;
 }
 
 static IOReturn call_transform_safe(IOSurfaceAcceleratorRef acc, IOSurfaceRef src, IOSurfaceRef dst,
@@ -187,6 +243,33 @@ static void probe_crop_offsets(IOSurfaceAcceleratorRef acc, IOSurfaceRef src, IO
         mark_case("crop", "u32_8 dy", o, 0, 0, 0);
         kr = call_transform(acc, src, dst, &d, &cmd);
         log_case("crop", "u32_8 dy", o, 0, 0, 0, kr, cmd);
+    }
+}
+
+static void probe_crop_cgrect_targeted(IOSurfaceAcceleratorRef acc, IOSurfaceRef src, IOSurfaceRef dst) {
+    // Correct-looking API layout first. Start at the surface edge and walk out.
+    const int64_t src_offsets[] = { 0x20, 0x40, 0x80, 0x100, 0x200, 0x400, 0x800, 0x1000, 0x2000 };
+    const int64_t dst_offsets[] = { 0x10, 0x20, 0x40, 0x80, 0x100, 0x200, 0x400, 0x800, 0x1000 };
+    uint32_t cmd = 0;
+
+    for (size_t i = 0; i < sizeof(src_offsets)/sizeof(src_offsets[0]); i++) {
+        int64_t o = src_offsets[i];
+        CropCGRect2 a;
+        a.src = CGRectMake(0, (CGFloat)o, 32, 32);
+        a.dst = CGRectMake(0, 0, 16, 16);
+        mark_case("target", "CGRect2 src.y", o, 0, 0, 0);
+        IOReturn kr = call_transform(acc, src, dst, &a, &cmd);
+        log_case("target", "CGRect2 src.y", o, 0, 0, 0, kr, cmd);
+    }
+
+    for (size_t i = 0; i < sizeof(dst_offsets)/sizeof(dst_offsets[0]); i++) {
+        int64_t o = dst_offsets[i];
+        CropCGRect2 a;
+        a.src = CGRectMake(0, 0, 32, 32);
+        a.dst = CGRectMake(0, (CGFloat)o, 16, 16);
+        mark_case("target", "CGRect2 dst.y", o, 0, 0, 0);
+        IOReturn kr = call_transform(acc, src, dst, &a, &cmd);
+        log_case("target", "CGRect2 dst.y", o, 0, 0, 0, kr, cmd);
     }
 }
 
@@ -262,13 +345,22 @@ int run_scaler_probe(int full) {
         return -1;
     }
 
-    if (!full) {
+    if (full == 0) {
         uint32_t cmd = 0;
         IOReturn safe = call_transform_safe(acc, src, dst, &cmd);
         log_case("safe", "u32_8", 0, 0, 0, 0, safe, cmd);
         CFRelease(src);
         CFRelease(dst);
         return (safe == kIOReturnSuccess) ? 0 : -1;
+    }
+
+    if (full == 1) {
+        fprintf(stderr, "[*] starting targeted CGRect probe\n");
+        probe_crop_cgrect_targeted(acc, src, dst);
+        CFRelease(src);
+        CFRelease(dst);
+        fprintf(stderr, "[*] targeted done\n");
+        return 0;
     }
 
     fprintf(stderr, "[*] starting crop-offset probe\n");
