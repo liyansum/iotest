@@ -23,7 +23,7 @@
     title.textAlignment = NSTextAlignmentCenter;
 
     UILabel *note = [[UILabel alloc] init];
-    note.text = @"Safe test first. Field sweep sets each 32/64-bit crop field to 0x40/0x100/0x1000 and checks canary surfaces for silent OOB writes. Full matrix may panic.\nAfter a reboot, check Files > ScalerProbe > last_case.txt or cases.log.";
+    note.text = @"Safe test first. Field sweep sets each 32/64-bit crop field to 0x1/0x4/0x10/0x40/0x100 and checks 64 canary surfaces for silent OOB writes. Full matrix may panic.\nAfter a reboot, check Files > ScalerProbe > last_case.txt or cases.log.";
     note.font = [UIFont systemFontOfSize:13];
     note.textColor = [UIColor secondaryLabelColor];
     note.numberOfLines = 0;

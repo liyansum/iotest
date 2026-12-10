@@ -194,7 +194,7 @@ static void log_case(const char *tag, const char *layout, int64_t off, uint32_t 
                      tag, layout, (unsigned long long)off, kr, cmd);
 }
 
-#define CANARY_COUNT 16
+#define CANARY_COUNT 64
 #define CANARY_BYTES 0x4000
 static IOSurfaceRef gCanaries[CANARY_COUNT];
 static uint32_t gCanaryPatterns[CANARY_COUNT];
@@ -315,7 +315,7 @@ static void probe_crop_offsets(IOSurfaceAcceleratorRef acc, IOSurfaceRef src, IO
 static void probe_crop_cgrect_targeted(IOSurfaceAcceleratorRef acc, IOSurfaceRef src, IOSurfaceRef dst) {
     // Walk every 32/64-bit field of the three integer crop layouts.
     // Small values stay inside the 4 GiB DART window while still exceeding the surface.
-    const uint32_t values[] = { 0x40, 0x100, 0x1000 };
+    const uint32_t values[] = { 0x1, 0x4, 0x10, 0x40, 0x100 };
     uint32_t cmd = 0;
 
     if (!canaries_init()) {
