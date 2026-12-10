@@ -29,7 +29,14 @@ typedef struct __IOSurface *IOSurfaceRef;
 typedef struct __IOSurfaceAccelerator *IOSurfaceAcceleratorRef;
 
 typedef IOSurfaceRef (*IOSurfaceCreateFn)(CFDictionaryRef);
+typedef void *(*IOSurfaceGetBaseAddressFn)(IOSurfaceRef);
+typedef IOReturn (*IOSurfaceLockFn)(IOSurfaceRef, uint32_t, uint32_t *);
+typedef IOReturn (*IOSurfaceUnlockFn)(IOSurfaceRef, uint32_t, uint32_t *);
+
 static IOSurfaceCreateFn gIOSurfaceCreate = NULL;
+static IOSurfaceGetBaseAddressFn gIOSurfaceGetBaseAddress = NULL;
+static IOSurfaceLockFn gIOSurfaceLock = NULL;
+static IOSurfaceUnlockFn gIOSurfaceUnlock = NULL;
 
 typedef IOReturn (*IOSurfaceAcceleratorCreateFn)(CFAllocatorRef, CFDictionaryRef, IOSurfaceAcceleratorRef *);
 typedef IOReturn (*IOSurfaceAcceleratorTransformFn)(IOSurfaceAcceleratorRef, IOSurfaceRef, IOSurfaceRef,
@@ -70,8 +77,12 @@ static BOOL load_iosurface(void) {
         return NO;
     }
     gIOSurfaceCreate = (IOSurfaceCreateFn)dlsym(h, "IOSurfaceCreate");
-    if (!gIOSurfaceCreate) {
-        fprintf(stderr, "[-] dlsym IOSurfaceCreate failed\n");
+    gIOSurfaceGetBaseAddress = (IOSurfaceGetBaseAddressFn)dlsym(h, "IOSurfaceGetBaseAddress");
+    gIOSurfaceLock = (IOSurfaceLockFn)dlsym(h, "IOSurfaceLock");
+    gIOSurfaceUnlock = (IOSurfaceUnlockFn)dlsym(h, "IOSurfaceUnlock");
+    if (!gIOSurfaceCreate || !gIOSurfaceGetBaseAddress || !gIOSurfaceLock || !gIOSurfaceUnlock) {
+        fprintf(stderr, "[-] dlsym IOSurface functions failed: create=%p base=%p lock=%p unlock=%p\n",
+                gIOSurfaceCreate, gIOSurfaceGetBaseAddress, gIOSurfaceLock, gIOSurfaceUnlock);
         return NO;
     }
     return YES;
@@ -183,6 +194,61 @@ static void log_case(const char *tag, const char *layout, int64_t off, uint32_t 
                      tag, layout, (unsigned long long)off, kr, cmd);
 }
 
+#define CANARY_COUNT 16
+#define CANARY_BYTES 0x4000
+static IOSurfaceRef gCanaries[CANARY_COUNT];
+static uint32_t gCanaryPatterns[CANARY_COUNT];
+
+static BOOL canaries_init(void) {
+    for (int i = 0; i < CANARY_COUNT; i++) {
+        gCanaries[i] = make_surface(64, 64, 'BGRA', CANARY_BYTES, nil, nil);
+        if (!gCanaries[i]) return NO;
+        gCanaryPatterns[i] = 0xCAFEB000u + (uint32_t)i;
+        IOReturn lk = gIOSurfaceLock(gCanaries[i], 0, NULL);
+        if (lk != kIOReturnSuccess) {
+            fprintf(stderr, "[-] canary %d lock 0x%x\n", i, lk);
+            continue;
+        }
+        uint32_t *p = (uint32_t *)gIOSurfaceGetBaseAddress(gCanaries[i]);
+        if (p) {
+            for (size_t j = 0; j < CANARY_BYTES / 4; j++) p[j] = gCanaryPatterns[i];
+        }
+        gIOSurfaceUnlock(gCanaries[i], 0, NULL);
+    }
+    return YES;
+}
+
+static int canaries_check(void) {
+    int changed = 0;
+    for (int i = 0; i < CANARY_COUNT; i++) {
+        if (!gCanaries[i]) continue;
+        IOReturn lk = gIOSurfaceLock(gCanaries[i], 0, NULL);
+        if (lk != kIOReturnSuccess) continue;
+        uint32_t *p = (uint32_t *)gIOSurfaceGetBaseAddress(gCanaries[i]);
+        if (p) {
+            for (size_t j = 0; j < CANARY_BYTES / 4; j++) {
+                if (p[j] != gCanaryPatterns[i]) {
+                    append_case_line("canary %d changed at byte 0x%zx: 0x%08x -> 0x%08x\n",
+                                     i, j * 4, gCanaryPatterns[i], p[j]);
+                    changed++;
+                    break;
+                }
+            }
+        }
+        gIOSurfaceUnlock(gCanaries[i], 0, NULL);
+    }
+    return changed;
+}
+
+static void canaries_release(void) {
+    for (int i = 0; i < CANARY_COUNT; i++) {
+        if (gCanaries[i]) {
+            CFRelease(gCanaries[i]);
+            gCanaries[i] = NULL;
+        }
+    }
+}
+
 static IOReturn call_transform(IOSurfaceAcceleratorRef acc, IOSurfaceRef src, IOSurfaceRef dst,
                                void *crop, uint32_t *cmd) {
     if (!gCompletionSem) gCompletionSem = dispatch_semaphore_create(0);
@@ -252,6 +318,10 @@ static void probe_crop_cgrect_targeted(IOSurfaceAcceleratorRef acc, IOSurfaceRef
     const int64_t dst_offsets[] = { 0x10, 0x20, 0x40, 0x80, 0x100, 0x200, 0x400, 0x800, 0x1000 };
     uint32_t cmd = 0;
 
+    if (!canaries_init()) {
+        fprintf(stderr, "[-] canary init failed\n");
+    }
+
     for (size_t i = 0; i < sizeof(src_offsets)/sizeof(src_offsets[0]); i++) {
         int64_t o = src_offsets[i];
         CropCGRect2 a;
@@ -260,6 +330,8 @@ static void probe_crop_cgrect_targeted(IOSurfaceAcceleratorRef acc, IOSurfaceRef
         mark_case("target", "CGRect2 src.y", o, 0, 0, 0);
         IOReturn kr = call_transform(acc, src, dst, &a, &cmd);
         log_case("target", "CGRect2 src.y", o, 0, 0, 0, kr, cmd);
+        append_case_line("canary src.y off=0x%llx changed=%d\n",
+                         (unsigned long long)o, canaries_check());
     }
 
     for (size_t i = 0; i < sizeof(dst_offsets)/sizeof(dst_offsets[0]); i++) {
@@ -270,7 +342,12 @@ static void probe_crop_cgrect_targeted(IOSurfaceAcceleratorRef acc, IOSurfaceRef
         mark_case("target", "CGRect2 dst.y", o, 0, 0, 0);
         IOReturn kr = call_transform(acc, src, dst, &a, &cmd);
         log_case("target", "CGRect2 dst.y", o, 0, 0, 0, kr, cmd);
+        int changed = canaries_check();
+        append_case_line("canary dst.y off=0x%llx changed=%d\n",
+                         (unsigned long long)o, changed);
     }
+
+    canaries_release();
 }
 
 static void probe_tile_offsets(IOSurfaceAcceleratorRef acc, IOSurfaceRef src) {
