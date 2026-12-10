@@ -1174,11 +1174,149 @@ static int run_readA_matrix(void) {
     return 0;
 }
 
+static int run_metadata_matrix(void) {
+    if (!load_iosurface()) return -1;
+    if (!gIOSurfaceGetID || !gIOSurfaceGetBaseAddressOfPlane) {
+        log_both("meta: missing IOSurface plane symbols");
+        return -1;
+    }
+
+    io_service_t svc = 0;
+    io_connect_t conn = open_scaler_session(&svc);
+    if (!conn) return -1;
+
+    uint32_t w = 4096;
+    uint32_t marker = 0xCAFEBABEu;
+
+    // Stage A: use the 4-plane surface as a source. If the metadata/p3 data
+    // is copied into destination output, B will contain the p3 marker.
+    {
+        IOSurfaceRef A = make_420f_dst4(w);
+        IOSurfaceRef B = make_420f_dst(w);
+        if (!A || !B) {
+            log_both("meta: A/B create fail A=%p B=%p", A, B);
+            if (A) CFRelease(A);
+            if (B) CFRelease(B);
+        } else {
+            uint8_t *a0 = (uint8_t *)gIOSurfaceGetBaseAddressOfPlane(A, 0);
+            uint8_t *a1 = (uint8_t *)gIOSurfaceGetBaseAddressOfPlane(A, 1);
+            uint8_t *a2 = (uint8_t *)gIOSurfaceGetBaseAddressOfPlane(A, 2);
+            uint8_t *a3 = (uint8_t *)gIOSurfaceGetBaseAddressOfPlane(A, 3);
+            uint8_t *b0 = (uint8_t *)gIOSurfaceGetBaseAddressOfPlane(B, 0);
+            uint8_t *b1 = (uint8_t *)gIOSurfaceGetBaseAddressOfPlane(B, 1);
+            size_t ap0 = (size_t)w * 4096, ap1 = (size_t)(w / 2) * 2048, ap2 = (size_t)w * 1024;
+            size_t ap3 = (size_t)w * 64;
+            size_t bp0 = (size_t)w * 4096, bp1 = (size_t)(w / 2) * 2048;
+
+            gIOSurfaceLock(A, 0, NULL);
+            if (a0) memset(a0, 0x5A, ap0);
+            if (a1) memset(a1, 0x5A, ap1);
+            if (a2) memset(a2, 0x5A, ap2);
+            if (a3) for (size_t i = 0; i + 4 <= ap3; i += 4) memcpy(a3 + i, &marker, 4);
+            gIOSurfaceUnlock(A, 0, NULL);
+            gIOSurfaceLock(B, 0, NULL);
+            if (b0) memset(b0, 0xCC, bp0);
+            if (b1) memset(b1, 0xCC, bp1);
+            gIOSurfaceUnlock(B, 0, NULL);
+
+            uint8_t q[0x1b0];
+            uint32_t cmd = 0;
+            build_transform_request(q, gIOSurfaceGetID(A), gIOSurfaceGetID(B), (int32_t)w, 16, 0);
+            mark_case("metaA", "4plane-src y=0", (int64_t)w, 0, 0, 0);
+            kern_return_t kr = IOConnectCallStructMethod(conn, 1, q, sizeof(q), NULL, NULL);
+            log_case("metaA", "4plane-src y=0", (int64_t)w, 0, 0, 0, kr, cmd);
+
+            build_transform_request(q, gIOSurfaceGetID(A), gIOSurfaceGetID(B), (int32_t)w, 16, 4080);
+            mark_case("metaA", "4plane-src y=4080", (int64_t)w, 0, 0, 0);
+            kr = IOConnectCallStructMethod(conn, 1, q, sizeof(q), NULL, NULL);
+            log_case("metaA", "4plane-src y=4080", (int64_t)w, 0, 0, 0, kr, cmd);
+
+            if (kr == KERN_SUCCESS && b1) {
+                gIOSurfaceLock(B, 0, NULL);
+                size_t hits = count_u32_pattern(b1, bp1, marker);
+                gIOSurfaceUnlock(B, 0, NULL);
+                log_both("meta: A->B p3 marker hits in B p1 = %zu", hits);
+                if (hits > 0) log_both("meta: METADATA/P3 DATA LEAKED INTO DESTINATION");
+            }
+            CFRelease(A);
+            CFRelease(B);
+        }
+    }
+
+    // Stage B: fill p3 (the read target) with controlled patterns and see if
+    // the driver treats it as tile/metadata and changes behavior.
+    {
+        const uint32_t patterns[] = { 0x00000000u, 0xFFFFFFFFu, 0xCAFEBABEu, 0x01020304u };
+        for (size_t pi = 0; pi < sizeof(patterns)/sizeof(patterns[0]); pi++) {
+            IOSurfaceRef src = make_420f_src(w);
+            IOSurfaceRef dst = make_420f_dst4(w);
+            if (!src || !dst) {
+                log_both("meta: B%zu create fail", pi);
+                if (src) CFRelease(src);
+                if (dst) CFRelease(dst);
+                continue;
+            }
+            uint8_t *s0 = (uint8_t *)gIOSurfaceGetBaseAddressOfPlane(src, 0);
+            uint8_t *s1 = (uint8_t *)gIOSurfaceGetBaseAddressOfPlane(src, 1);
+            uint8_t *d0 = (uint8_t *)gIOSurfaceGetBaseAddressOfPlane(dst, 0);
+            uint8_t *d1 = (uint8_t *)gIOSurfaceGetBaseAddressOfPlane(dst, 1);
+            uint8_t *d3 = (uint8_t *)gIOSurfaceGetBaseAddressOfPlane(dst, 3);
+            size_t sp0 = (size_t)w * 16, sp1 = (size_t)(w / 2) * 8;
+            size_t dp0 = (size_t)w * 4096, dp1 = (size_t)(w / 2) * 2048, dp3 = (size_t)w * 64;
+
+            gIOSurfaceLock(src, 0, NULL);
+            if (s0) memset(s0, 0x5A, sp0);
+            if (s1) memset(s1, 0x5A, sp1);
+            gIOSurfaceUnlock(src, 0, NULL);
+            gIOSurfaceLock(dst, 0, NULL);
+            if (d0) memset(d0, 0xCC, dp0);
+            if (d1) memset(d1, 0xCC, dp1);
+            if (d3) {
+                for (size_t i = 0; i + 4 <= dp3; i += 4) {
+                    uint32_t v = (pi == 3) ? (uint32_t)(0x10000000u + i) : patterns[pi];
+                    memcpy(d3 + i, &v, 4);
+                }
+            }
+            gIOSurfaceUnlock(dst, 0, NULL);
+
+            uint8_t q[0x1b0];
+            uint32_t cmd = 0;
+            char layout[48];
+            snprintf(layout, sizeof(layout), "p3 pattern %zu", pi);
+            build_transform_request(q, gIOSurfaceGetID(src), gIOSurfaceGetID(dst), (int32_t)w, 16, 4080);
+            mark_case("metaB", layout, (int64_t)patterns[pi], 0, 0, 0);
+            kern_return_t kr = IOConnectCallStructMethod(conn, 1, q, sizeof(q), NULL, NULL);
+            log_case("metaB", layout, (int64_t)patterns[pi], 0, 0, 0, kr, cmd);
+
+            if (kr == KERN_SUCCESS && d3) {
+                gIOSurfaceLock(dst, 0, NULL);
+                size_t changed = 0;
+                for (size_t i = 0; i + 4 <= dp3; i += 4) {
+                    uint32_t v;
+                    memcpy(&v, d3 + i, 4);
+                    uint32_t expect = (pi == 3) ? (uint32_t)(0x10000000u + i) : patterns[pi];
+                    if (v != expect) changed++;
+                }
+                gIOSurfaceUnlock(dst, 0, NULL);
+                log_both("meta: p3 pattern %zu changed_words=%zu", pi, changed);
+                if (changed > 0) log_both("meta: P3 METADATA PARSED/MODIFIED pattern=%zu", pi);
+            }
+            CFRelease(src);
+            CFRelease(dst);
+        }
+    }
+
+    IOServiceClose(conn);
+    IOObjectRelease(svc);
+    return 0;
+}
+
 int run_scaler_probe(int full) {
     if (full == 5) return run_direct_probe();
     if (full == 6) return run_direct_cross();
     if (full == 7) return run_read_matrix();
     if (full == 8) return run_readA_matrix();
+    if (full == 9) return run_metadata_matrix();
 
     BOOL ios_ok = load_iosurface();
     BOOL acc_ok = load_accelerator();
