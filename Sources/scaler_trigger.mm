@@ -525,19 +525,26 @@ static void probe_tile_targeted(IOSurfaceAcceleratorRef acc, IOSurfaceRef src) {
 }
 
 static void probe_crop_100000(IOSurfaceAcceleratorRef acc, IOSurfaceRef src, IOSurfaceRef dst) {
-    // v12 showed this is the only accepted 0x100000 layout:
-    //   i64_8 sy = 0x100000 -> kr=0
-    // The DART write is asynchronous. Keep the surfaces alive afterwards.
+    // Replay the full crop sequence, then push the scaler queue with normal
+    // transforms. The 4 GiB crop write is asynchronous and only lands when
+    // a later transform causes the queue to be processed.
     uint32_t cmd = 0;
 
-    CropI64_8 b = { 0, 0x100000, 32, 32, 0, 0, 16, 16 };
-    mark_case("crop1", "i64_8 sy", 0x100000, 0, 0, 0);
-    IOReturn kr = call_transform(acc, src, dst, &b, &cmd);
-    log_case("crop1", "i64_8 sy", 0x100000, 0, 0, 0, kr, cmd);
+    log_both("crop+flush: replaying crop sequence");
+    probe_crop_offsets(acc, src, dst);
 
-    log_both("crop1 holding surfaces for 10s to let async DART write land");
-    sleep(10);
-    log_both("crop1 hold finished");
+    log_both("crop+flush: flushing scaler queue");
+    for (int i = 0; i < 20; i++) {
+        CropU32_8 flush = { 0, 0, 32, 32, 0, 0, 16, 16 };
+        mark_case("flush", "u32_8", i, 0, 0, 0);
+        IOReturn kr = call_transform(acc, src, dst, &flush, &cmd);
+        log_case("flush", "u32_8", i, 0, 0, 0, kr, cmd);
+        usleep(100000);
+    }
+
+    log_both("crop+flush: holding surfaces for 5s");
+    sleep(5);
+    log_both("crop+flush: done");
 }
 
 int run_scaler_probe(int full) {
