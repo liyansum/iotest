@@ -344,12 +344,16 @@ static void probe_crop_cgrect_targeted(IOSurfaceAcceleratorRef acc, IOSurfaceRef
     // when it moves far outside the logical 16x16 crop.
     const uint32_t values[] = { 0x1, 0x4, 0x10, 0x40, 0x100 };
     const uint32_t pattern = 0xDEADBEEFu;
-    const size_t big_bytes = 1024 * 512 * 4;
+    const size_t src_big_bytes = 1024 * 1024 * 4;
+    const size_t dst_big_bytes = 512 * 512 * 4;
     uint32_t cmd = 0;
 
-    IOSurfaceRef big = make_surface(1024, 512, 'BGRA', big_bytes, nil, nil);
-    if (!big) {
-        fprintf(stderr, "[-] big destination create failed\n");
+    IOSurfaceRef bigSrc = make_surface(1024, 1024, 'BGRA', src_big_bytes, nil, nil);
+    IOSurfaceRef bigDst = make_surface(512, 512, 'BGRA', dst_big_bytes, nil, nil);
+    if (!bigSrc || !bigDst) {
+        fprintf(stderr, "[-] big surfaces create failed\n");
+        if (bigSrc) CFRelease(bigSrc);
+        if (bigDst) CFRelease(bigDst);
         return;
     }
 
@@ -362,11 +366,11 @@ static void probe_crop_cgrect_targeted(IOSurfaceAcceleratorRef acc, IOSurfaceRef
             char layout[32];
             snprintf(layout, sizeof(layout), "u32_8 f%d", f);
             mark_case("field", layout, v, 0, 0, 0);
-            fill_surface_pattern(big, pattern, big_bytes);
-            IOReturn kr = call_transform(acc, src, big, &a, &cmd);
+            fill_surface_pattern(bigDst, pattern, dst_big_bytes);
+            IOReturn kr = call_transform(acc, bigSrc, bigDst, &a, &cmd);
             log_case("field", layout, v, 0, 0, 0, kr, cmd);
             size_t first = 0;
-            int changed = scan_surface_pattern(big, pattern, big_bytes, &first);
+            int changed = scan_surface_pattern(bigDst, pattern, dst_big_bytes, &first);
             append_case_line("bigdst %s val=0x%x first=0x%zx changed=%d\n",
                              layout, v, first, changed);
         }
@@ -377,11 +381,11 @@ static void probe_crop_cgrect_targeted(IOSurfaceAcceleratorRef acc, IOSurfaceRef
             char layout[32];
             snprintf(layout, sizeof(layout), "i64_8 f%d", f);
             mark_case("field", layout, v, 0, 0, 0);
-            fill_surface_pattern(big, pattern, big_bytes);
-            IOReturn kr = call_transform(acc, src, big, &a, &cmd);
+            fill_surface_pattern(bigDst, pattern, dst_big_bytes);
+            IOReturn kr = call_transform(acc, bigSrc, bigDst, &a, &cmd);
             log_case("field", layout, v, 0, 0, 0, kr, cmd);
             size_t first = 0;
-            int changed = scan_surface_pattern(big, pattern, big_bytes, &first);
+            int changed = scan_surface_pattern(bigDst, pattern, dst_big_bytes, &first);
             append_case_line("bigdst %s val=0x%x first=0x%zx changed=%d\n",
                              layout, v, first, changed);
         }
@@ -392,17 +396,18 @@ static void probe_crop_cgrect_targeted(IOSurfaceAcceleratorRef acc, IOSurfaceRef
             char layout[32];
             snprintf(layout, sizeof(layout), "u32_4x2 f%d", f);
             mark_case("field", layout, v, 0, 0, 0);
-            fill_surface_pattern(big, pattern, big_bytes);
-            IOReturn kr = call_transform(acc, src, big, a, &cmd);
+            fill_surface_pattern(bigDst, pattern, dst_big_bytes);
+            IOReturn kr = call_transform(acc, bigSrc, bigDst, a, &cmd);
             log_case("field", layout, v, 0, 0, 0, kr, cmd);
             size_t first = 0;
-            int changed = scan_surface_pattern(big, pattern, big_bytes, &first);
+            int changed = scan_surface_pattern(bigDst, pattern, dst_big_bytes, &first);
             append_case_line("bigdst %s val=0x%x first=0x%zx changed=%d\n",
                              layout, v, first, changed);
         }
     }
 
-    CFRelease(big);
+    CFRelease(bigSrc);
+    CFRelease(bigDst);
     (void)dst;
 }
 
