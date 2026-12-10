@@ -249,6 +249,32 @@ static void canaries_release(void) {
     }
 }
 
+static void fill_surface_pattern(IOSurfaceRef s, uint32_t pattern, size_t bytes) {
+    IOReturn lk = gIOSurfaceLock(s, 0, NULL);
+    if (lk != kIOReturnSuccess) return;
+    uint32_t *p = (uint32_t *)gIOSurfaceGetBaseAddress(s);
+    if (p) for (size_t i = 0; i < bytes / 4; i++) p[i] = pattern;
+    gIOSurfaceUnlock(s, 0, NULL);
+}
+
+static int scan_surface_pattern(IOSurfaceRef s, uint32_t pattern, size_t bytes, size_t *first) {
+    int changed = 0;
+    *first = 0;
+    IOReturn lk = gIOSurfaceLock(s, 0, NULL);
+    if (lk != kIOReturnSuccess) return 0;
+    uint32_t *p = (uint32_t *)gIOSurfaceGetBaseAddress(s);
+    if (p) {
+        for (size_t i = 0; i < bytes / 4; i++) {
+            if (p[i] != pattern) {
+                if (!changed) *first = i * 4;
+                changed++;
+            }
+        }
+    }
+    gIOSurfaceUnlock(s, 0, NULL);
+    return changed;
+}
+
 static IOReturn call_transform(IOSurfaceAcceleratorRef acc, IOSurfaceRef src, IOSurfaceRef dst,
                                void *crop, uint32_t *cmd) {
     if (!gCompletionSem) gCompletionSem = dispatch_semaphore_create(0);
@@ -314,12 +340,17 @@ static void probe_crop_offsets(IOSurfaceAcceleratorRef acc, IOSurfaceRef src, IO
 
 static void probe_crop_cgrect_targeted(IOSurfaceAcceleratorRef acc, IOSurfaceRef src, IOSurfaceRef dst) {
     // Walk every 32/64-bit field of the three integer crop layouts.
-    // Small values stay inside the 4 GiB DART window while still exceeding the surface.
+    // Use a 2 MB patterned destination so the write address is visible even
+    // when it moves far outside the logical 16x16 crop.
     const uint32_t values[] = { 0x1, 0x4, 0x10, 0x40, 0x100 };
+    const uint32_t pattern = 0xDEADBEEFu;
+    const size_t big_bytes = 1024 * 512 * 4;
     uint32_t cmd = 0;
 
-    if (!canaries_init()) {
-        fprintf(stderr, "[-] canary init failed\n");
+    IOSurfaceRef big = make_surface(1024, 512, 'BGRA', big_bytes, nil, nil);
+    if (!big) {
+        fprintf(stderr, "[-] big destination create failed\n");
+        return;
     }
 
     for (size_t vi = 0; vi < sizeof(values)/sizeof(values[0]); vi++) {
@@ -331,9 +362,13 @@ static void probe_crop_cgrect_targeted(IOSurfaceAcceleratorRef acc, IOSurfaceRef
             char layout[32];
             snprintf(layout, sizeof(layout), "u32_8 f%d", f);
             mark_case("field", layout, v, 0, 0, 0);
-            IOReturn kr = call_transform(acc, src, dst, &a, &cmd);
+            fill_surface_pattern(big, pattern, big_bytes);
+            IOReturn kr = call_transform(acc, src, big, &a, &cmd);
             log_case("field", layout, v, 0, 0, 0, kr, cmd);
-            append_case_line("canary %s val=0x%x changed=%d\n", layout, v, canaries_check());
+            size_t first = 0;
+            int changed = scan_surface_pattern(big, pattern, big_bytes, &first);
+            append_case_line("bigdst %s val=0x%x first=0x%zx changed=%d\n",
+                             layout, v, first, changed);
         }
 
         for (int f = 0; f < 8; f++) {
@@ -342,9 +377,13 @@ static void probe_crop_cgrect_targeted(IOSurfaceAcceleratorRef acc, IOSurfaceRef
             char layout[32];
             snprintf(layout, sizeof(layout), "i64_8 f%d", f);
             mark_case("field", layout, v, 0, 0, 0);
-            IOReturn kr = call_transform(acc, src, dst, &a, &cmd);
+            fill_surface_pattern(big, pattern, big_bytes);
+            IOReturn kr = call_transform(acc, src, big, &a, &cmd);
             log_case("field", layout, v, 0, 0, 0, kr, cmd);
-            append_case_line("canary %s val=0x%x changed=%d\n", layout, v, canaries_check());
+            size_t first = 0;
+            int changed = scan_surface_pattern(big, pattern, big_bytes, &first);
+            append_case_line("bigdst %s val=0x%x first=0x%zx changed=%d\n",
+                             layout, v, first, changed);
         }
 
         for (int f = 0; f < 8; f++) {
@@ -353,13 +392,18 @@ static void probe_crop_cgrect_targeted(IOSurfaceAcceleratorRef acc, IOSurfaceRef
             char layout[32];
             snprintf(layout, sizeof(layout), "u32_4x2 f%d", f);
             mark_case("field", layout, v, 0, 0, 0);
-            IOReturn kr = call_transform(acc, src, dst, a, &cmd);
+            fill_surface_pattern(big, pattern, big_bytes);
+            IOReturn kr = call_transform(acc, src, big, a, &cmd);
             log_case("field", layout, v, 0, 0, 0, kr, cmd);
-            append_case_line("canary %s val=0x%x changed=%d\n", layout, v, canaries_check());
+            size_t first = 0;
+            int changed = scan_surface_pattern(big, pattern, big_bytes, &first);
+            append_case_line("bigdst %s val=0x%x first=0x%zx changed=%d\n",
+                             layout, v, first, changed);
         }
     }
 
-    canaries_release();
+    CFRelease(big);
+    (void)dst;
 }
 
 static void probe_tile_offsets(IOSurfaceAcceleratorRef acc, IOSurfaceRef src) {
