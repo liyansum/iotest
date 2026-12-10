@@ -6,6 +6,7 @@
 @property (nonatomic, strong) UILabel *lastCaseLabel;
 @property (nonatomic, strong) UIButton *safeButton;
 @property (nonatomic, strong) UIButton *targetedButton;
+@property (nonatomic, strong) UIButton *tileButton;
 @property (nonatomic, strong) UIButton *fullButton;
 @end
 
@@ -23,7 +24,7 @@
     title.textAlignment = NSTextAlignmentCenter;
 
     UILabel *note = [[UILabel alloc] init];
-    note.text = @"Safe test first. Field sweep sets each 32/64-bit crop field to 0x1/0x4/0x10/0x40/0x100 and scans a 2 MB patterned destination for write address shifts. Full matrix may panic.\nAfter a reboot, check Files > ScalerProbe > last_case.txt or cases.log.";
+    note.text = @"Safe test first. Tile targeted runs the high-risk compressed-plane combos (pitch 0x200 x 32 rows, alloc 0x1000/0x2000/0x4000). Full matrix may panic.\nAfter a reboot, check Files > ScalerProbe > last_case.txt or cases.log.";
     note.font = [UIFont systemFontOfSize:13];
     note.textColor = [UIColor secondaryLabelColor];
     note.numberOfLines = 0;
@@ -48,12 +49,16 @@
     [self.targetedButton setTitle:@"Run field sweep (big dest)" forState:UIControlStateNormal];
     [self.targetedButton addTarget:self action:@selector(runTargeted) forControlEvents:UIControlEventTouchUpInside];
 
+    self.tileButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    [self.tileButton setTitle:@"Run tile targeted" forState:UIControlStateNormal];
+    [self.tileButton addTarget:self action:@selector(runTileTargeted) forControlEvents:UIControlEventTouchUpInside];
+
     self.fullButton = [UIButton buttonWithType:UIButtonTypeSystem];
     [self.fullButton setTitle:@"Run full matrix (may panic)" forState:UIControlStateNormal];
     [self.fullButton addTarget:self action:@selector(confirmFull) forControlEvents:UIControlEventTouchUpInside];
 
     UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:
-                          @[ title, note, self.statusLabel, self.safeButton, self.targetedButton, self.fullButton, self.lastCaseLabel ]];
+                          @[ title, note, self.statusLabel, self.safeButton, self.targetedButton, self.tileButton, self.fullButton, self.lastCaseLabel ]];
     stack.axis = UILayoutConstraintAxisVertical;
     stack.spacing = 16;
     stack.translatesAutoresizingMaskIntoConstraints = NO;
@@ -84,6 +89,10 @@
     [self runProbe:1];
 }
 
+- (void)runTileTargeted {
+    [self runProbe:3];
+}
+
 - (void)confirmFull {
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Full matrix"
                                                                    message:@"This will exercise malformed crop layouts and may panic the device. Continue?"
@@ -98,8 +107,9 @@
 - (void)runProbe:(int)mode {
     self.safeButton.enabled = NO;
     self.targetedButton.enabled = NO;
+    self.tileButton.enabled = NO;
     self.fullButton.enabled = NO;
-    NSString *name = mode == 0 ? @"safe test" : (mode == 1 ? @"targeted CGRect offsets" : @"full matrix");
+    NSString *name = mode == 0 ? @"safe test" : (mode == 1 ? @"field sweep" : (mode == 3 ? @"tile targeted" : @"full matrix"));
     self.statusLabel.text = [NSString stringWithFormat:@"running %@...", name];
 
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -108,6 +118,7 @@
             self.statusLabel.text = [NSString stringWithFormat:@"run_scaler_probe(%d) = %d", mode, r];
             self.safeButton.enabled = YES;
             self.targetedButton.enabled = YES;
+            self.tileButton.enabled = YES;
             self.fullButton.enabled = YES;
             [self refreshLastCase];
         });

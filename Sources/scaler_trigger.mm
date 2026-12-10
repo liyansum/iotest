@@ -463,6 +463,47 @@ static void probe_tile_offsets(IOSurfaceAcceleratorRef acc, IOSurfaceRef src) {
     }
 }
 
+static void probe_tile_targeted(IOSurfaceAcceleratorRef acc, IOSurfaceRef src) {
+    // High-risk combos: plane extent (pitch * macroblock rows) is larger than
+    // the IOSurface allocation, and the tile offset pushes it further past the end.
+    const uint32_t allocs[] = { 0x1000, 0x2000, 0x4000 };
+    const uint64_t ends[]   = { 0, 0x100 };
+    const uint32_t bpr = 0x200;
+    const uint32_t rows = 32;
+    const uint64_t extent = (uint64_t)bpr * rows;
+    uint32_t cmd = 0;
+
+    NSArray *extras = @[
+        @{ @"IOSurfaceAddressFormat": @"kIOSurfaceAddressFormatTiled" },
+        @{ @"IOSurfaceAddressFormat": @1 },
+        @{ @"kIOSurfaceAddressFormatTiled": @YES },
+        @{ @"IOSurfaceCompressionType": @"kIOSurfaceCompressionTypeAGX" },
+        @{ @"IOSurfaceAddressFormat": @"kIOSurfaceAddressFormatTiled",
+           @"IOSurfaceCompressionType": @"kIOSurfaceCompressionTypeAGX" },
+        @{ @"IOSurfaceAddressFormat": @"kIOSurfaceAddressFormatInterchangeTiled",
+           @"IOSurfaceCompressionType": @"kIOSurfaceCompressionTypeInterchange" },
+    ];
+
+    for (size_t ai = 0; ai < sizeof(allocs)/sizeof(allocs[0]); ai++) {
+        for (size_t ei = 0; ei < sizeof(ends)/sizeof(ends[0]); ei++) {
+            uint32_t alloc = allocs[ai];
+            if (ends[ei] > alloc) continue;
+            uint64_t tile_off = alloc - ends[ei];
+
+            for (size_t xi = 0; xi < [extras count]; xi++) {
+                NSDictionary *plane = plane_dict(64, rows, bpr, tile_off, extent);
+                IOSurfaceRef dst = make_surface(64, rows, 'BGRA', alloc, extras[xi], @[ plane ]);
+                if (!dst) continue;
+                CropU32_8 crop = { 0, 0, 64, rows, 0, 0, 32, 16 };
+                mark_case("tile2", "compressed-plane", (int64_t)tile_off, alloc, bpr, rows);
+                IOReturn kr = call_transform(acc, src, dst, &crop, &cmd);
+                log_case("tile2", "compressed-plane", (int64_t)tile_off, alloc, bpr, rows, kr, cmd);
+                CFRelease(dst);
+            }
+        }
+    }
+}
+
 int run_scaler_probe(int full) {
     if (!load_iosurface() || !load_accelerator()) return -1;
 
@@ -498,6 +539,15 @@ int run_scaler_probe(int full) {
         CFRelease(src);
         CFRelease(dst);
         fprintf(stderr, "[*] targeted done\n");
+        return 0;
+    }
+
+    if (full == 3) {
+        fprintf(stderr, "[*] starting targeted tile probe\n");
+        probe_tile_targeted(acc, src);
+        CFRelease(src);
+        CFRelease(dst);
+        fprintf(stderr, "[*] tile targeted done\n");
         return 0;
     }
 
