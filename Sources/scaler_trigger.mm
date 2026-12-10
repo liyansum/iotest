@@ -1288,18 +1288,26 @@ static int run_metadata_matrix(void) {
             kern_return_t kr = IOConnectCallStructMethod(conn, 1, q, sizeof(q), NULL, NULL);
             log_case("metaB", layout, (int64_t)patterns[pi], 0, 0, 0, kr, cmd);
 
-            if (kr == KERN_SUCCESS && d3) {
+            if (kr == KERN_SUCCESS) {
                 gIOSurfaceLock(dst, 0, NULL);
                 size_t changed = 0;
-                for (size_t i = 0; i + 4 <= dp3; i += 4) {
-                    uint32_t v;
-                    memcpy(&v, d3 + i, 4);
-                    uint32_t expect = (pi == 3) ? (uint32_t)(0x10000000u + i) : patterns[pi];
-                    if (v != expect) changed++;
+                if (d3) {
+                    for (size_t i = 0; i + 4 <= dp3; i += 4) {
+                        uint32_t v;
+                        memcpy(&v, d3 + i, 4);
+                        uint32_t expect = (pi == 3) ? (uint32_t)(0x10000000u + i) : patterns[pi];
+                        if (v != expect) changed++;
+                    }
                 }
+                // Scan the user-visible output planes for the p3 pattern.
+                uint32_t probe = (pi == 3) ? 0x10000000u : patterns[pi];
+                size_t hits0 = d0 ? count_u32_pattern(d0, dp0, probe) : 0;
+                size_t hits1 = d1 ? count_u32_pattern(d1, dp1, probe) : 0;
                 gIOSurfaceUnlock(dst, 0, NULL);
-                log_both("meta: p3 pattern %zu changed_words=%zu", pi, changed);
+                log_both("meta: p3 pattern %zu changed_words=%zu out_hits p0=%zu p1=%zu",
+                         pi, changed, hits0, hits1);
                 if (changed > 0) log_both("meta: P3 METADATA PARSED/MODIFIED pattern=%zu", pi);
+                if (hits0 > 0 || hits1 > 0) log_both("meta: P3 DATA LEAKED INTO DESTINATION OUTPUT pattern=%zu", pi);
             }
             CFRelease(src);
             CFRelease(dst);
