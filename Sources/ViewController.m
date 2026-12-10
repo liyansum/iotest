@@ -9,6 +9,7 @@
 @property (nonatomic, strong) UIButton *tileButton;
 @property (nonatomic, strong) UIButton *cropButton;
 @property (nonatomic, strong) UIButton *directButton;
+@property (nonatomic, strong) UIButton *crossButton;
 @property (nonatomic, strong) UIButton *fullButton;
 @end
 
@@ -26,7 +27,7 @@
     title.textAlignment = NSTextAlignmentCenter;
 
     UILabel *note = [[UILabel alloc] init];
-    note.text = @"Safe test first. Direct IOKit uses AppleM2ScalerCSCDriver selector 0xa/1 with 420f three-plane surfaces and checks plane2 for the stride OOB. Full matrix may panic.\nAfter a reboot, check Files > ScalerProbe > last_case.txt or cases.log.";
+    note.text = @"Safe test first. Direct IOKit checks the 420f stride OOB inside plane2. Direct cross removes the absorb plane and checks 8 victim surfaces allocated after the destination. Full matrix may panic.\nAfter a reboot, check Files > ScalerProbe > last_case.txt or cases.log.";
     note.font = [UIFont systemFontOfSize:13];
     note.textColor = [UIColor secondaryLabelColor];
     note.numberOfLines = 0;
@@ -63,12 +64,16 @@
     [self.directButton setTitle:@"Run direct IOKit" forState:UIControlStateNormal];
     [self.directButton addTarget:self action:@selector(runDirect) forControlEvents:UIControlEventTouchUpInside];
 
+    self.crossButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    [self.crossButton setTitle:@"Run direct cross-surface" forState:UIControlStateNormal];
+    [self.crossButton addTarget:self action:@selector(runCross) forControlEvents:UIControlEventTouchUpInside];
+
     self.fullButton = [UIButton buttonWithType:UIButtonTypeSystem];
     [self.fullButton setTitle:@"Run full matrix (may panic)" forState:UIControlStateNormal];
     [self.fullButton addTarget:self action:@selector(confirmFull) forControlEvents:UIControlEventTouchUpInside];
 
     UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:
-                          @[ title, note, self.statusLabel, self.safeButton, self.targetedButton, self.tileButton, self.cropButton, self.directButton, self.fullButton, self.lastCaseLabel ]];
+                          @[ title, note, self.statusLabel, self.safeButton, self.targetedButton, self.tileButton, self.cropButton, self.directButton, self.crossButton, self.fullButton, self.lastCaseLabel ]];
     stack.axis = UILayoutConstraintAxisVertical;
     stack.spacing = 16;
     stack.translatesAutoresizingMaskIntoConstraints = NO;
@@ -111,6 +116,10 @@
     [self runProbe:5];
 }
 
+- (void)runCross {
+    [self runProbe:6];
+}
+
 - (void)confirmFull {
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Full matrix"
                                                                    message:@"This will exercise malformed crop layouts and may panic the device. Continue?"
@@ -128,8 +137,9 @@
     self.tileButton.enabled = NO;
     self.cropButton.enabled = NO;
     self.directButton.enabled = NO;
+    self.crossButton.enabled = NO;
     self.fullButton.enabled = NO;
-    NSString *name = mode == 0 ? @"safe test" : (mode == 1 ? @"field sweep" : (mode == 3 ? @"tile targeted" : (mode == 4 ? @"crop 0x100000" : (mode == 5 ? @"direct IOKit" : @"full matrix"))));
+    NSString *name = mode == 0 ? @"safe test" : (mode == 1 ? @"field sweep" : (mode == 3 ? @"tile targeted" : (mode == 4 ? @"crop 0x100000" : (mode == 5 ? @"direct IOKit" : (mode == 6 ? @"direct cross" : @"full matrix")))));
     self.statusLabel.text = [NSString stringWithFormat:@"running %@...", name];
 
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -141,6 +151,7 @@
             self.tileButton.enabled = YES;
             self.cropButton.enabled = YES;
             self.directButton.enabled = YES;
+            self.crossButton.enabled = YES;
             self.fullButton.enabled = YES;
             [self refreshLastCase];
         });
