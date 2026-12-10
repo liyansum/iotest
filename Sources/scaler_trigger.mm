@@ -525,30 +525,19 @@ static void probe_tile_targeted(IOSurfaceAcceleratorRef acc, IOSurfaceRef src) {
 }
 
 static void probe_crop_100000(IOSurfaceAcceleratorRef acc, IOSurfaceRef src, IOSurfaceRef dst) {
-    // The two panics both had DVA 0x100000 << 12 + surface base.
-    // Only the crop field 0x100000 can produce that high part.
-    // Test the three layouts that returned success in the full matrix, one by one.
+    // v12 showed this is the only accepted 0x100000 layout:
+    //   i64_8 sy = 0x100000 -> kr=0
+    // The DART write is asynchronous. Keep the surfaces alive afterwards.
     uint32_t cmd = 0;
-
-    CropU32_8 a = { 0, 0x100000, 32, 32, 0, 0, 16, 16 };
-    mark_case("crop1", "u32_8 sy", 0x100000, 0, 0, 0);
-    IOReturn kr = call_transform(acc, src, dst, &a, &cmd);
-    log_case("crop1", "u32_8 sy", 0x100000, 0, 0, 0, kr, cmd);
 
     CropI64_8 b = { 0, 0x100000, 32, 32, 0, 0, 16, 16 };
     mark_case("crop1", "i64_8 sy", 0x100000, 0, 0, 0);
-    kr = call_transform(acc, src, dst, &b, &cmd);
+    IOReturn kr = call_transform(acc, src, dst, &b, &cmd);
     log_case("crop1", "i64_8 sy", 0x100000, 0, 0, 0, kr, cmd);
 
-    CropU32_4 c[2] = { { 0, 0x100000, 32, 32 }, { 0, 0, 16, 16 } };
-    mark_case("crop1", "u32_4x2 y", 0x100000, 0, 0, 0);
-    kr = call_transform(acc, src, dst, c, &cmd);
-    log_case("crop1", "u32_4x2 y", 0x100000, 0, 0, 0, kr, cmd);
-
-    CropU32_8 d = { 0, 0, 32, 32, 0, 0x100000, 16, 16 };
-    mark_case("crop1", "u32_8 dy", 0x100000, 0, 0, 0);
-    kr = call_transform(acc, src, dst, &d, &cmd);
-    log_case("crop1", "u32_8 dy", 0x100000, 0, 0, 0, kr, cmd);
+    log_both("crop1 holding surfaces for 10s to let async DART write land");
+    sleep(10);
+    log_both("crop1 hold finished");
 }
 
 int run_scaler_probe(int full) {
