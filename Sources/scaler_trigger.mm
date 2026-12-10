@@ -313,35 +313,50 @@ static void probe_crop_offsets(IOSurfaceAcceleratorRef acc, IOSurfaceRef src, IO
 }
 
 static void probe_crop_cgrect_targeted(IOSurfaceAcceleratorRef acc, IOSurfaceRef src, IOSurfaceRef dst) {
-    // The safe test uses this 8x u32 packing and is accepted by the kext.
-    // Walk the source-y and destination-y fields outward and check canaries.
-    const int64_t src_offsets[] = { 0x20, 0x40, 0x80, 0x100, 0x200, 0x400, 0x800, 0x1000, 0x2000 };
-    const int64_t dst_offsets[] = { 0x10, 0x20, 0x40, 0x80, 0x100, 0x200, 0x400, 0x800, 0x1000 };
+    // Walk every 32/64-bit field of the three integer crop layouts.
+    // Small values stay inside the 4 GiB DART window while still exceeding the surface.
+    const uint32_t values[] = { 0x40, 0x100, 0x1000 };
     uint32_t cmd = 0;
 
     if (!canaries_init()) {
         fprintf(stderr, "[-] canary init failed\n");
     }
 
-    for (size_t i = 0; i < sizeof(src_offsets)/sizeof(src_offsets[0]); i++) {
-        int64_t o = src_offsets[i];
-        CropU32_8 a = { 0, (uint32_t)o, 32, 32, 0, 0, 16, 16 };
-        mark_case("target", "u32_8 sy", o, 0, 0, 0);
-        IOReturn kr = call_transform(acc, src, dst, &a, &cmd);
-        log_case("target", "u32_8 sy", o, 0, 0, 0, kr, cmd);
-        append_case_line("canary u32_8 sy off=0x%llx changed=%d\n",
-                         (unsigned long long)o, canaries_check());
-    }
+    for (size_t vi = 0; vi < sizeof(values)/sizeof(values[0]); vi++) {
+        uint32_t v = values[vi];
 
-    for (size_t i = 0; i < sizeof(dst_offsets)/sizeof(dst_offsets[0]); i++) {
-        int64_t o = dst_offsets[i];
-        CropU32_8 a = { 0, 0, 32, 32, 0, (uint32_t)o, 16, 16 };
-        mark_case("target", "u32_8 dy", o, 0, 0, 0);
-        IOReturn kr = call_transform(acc, src, dst, &a, &cmd);
-        log_case("target", "u32_8 dy", o, 0, 0, 0, kr, cmd);
-        int changed = canaries_check();
-        append_case_line("canary u32_8 dy off=0x%llx changed=%d\n",
-                         (unsigned long long)o, changed);
+        for (int f = 0; f < 8; f++) {
+            CropU32_8 a = { 0, 0, 32, 32, 0, 0, 16, 16 };
+            ((uint32_t *)&a)[f] = v;
+            char layout[32];
+            snprintf(layout, sizeof(layout), "u32_8 f%d", f);
+            mark_case("field", layout, v, 0, 0, 0);
+            IOReturn kr = call_transform(acc, src, dst, &a, &cmd);
+            log_case("field", layout, v, 0, 0, 0, kr, cmd);
+            append_case_line("canary %s val=0x%x changed=%d\n", layout, v, canaries_check());
+        }
+
+        for (int f = 0; f < 8; f++) {
+            CropI64_8 a = { 0, 0, 32, 32, 0, 0, 16, 16 };
+            ((int64_t *)&a)[f] = (int64_t)v;
+            char layout[32];
+            snprintf(layout, sizeof(layout), "i64_8 f%d", f);
+            mark_case("field", layout, v, 0, 0, 0);
+            IOReturn kr = call_transform(acc, src, dst, &a, &cmd);
+            log_case("field", layout, v, 0, 0, 0, kr, cmd);
+            append_case_line("canary %s val=0x%x changed=%d\n", layout, v, canaries_check());
+        }
+
+        for (int f = 0; f < 8; f++) {
+            CropU32_4 a[2] = { { 0, 0, 32, 32 }, { 0, 0, 16, 16 } };
+            ((uint32_t *)a)[f] = v;
+            char layout[32];
+            snprintf(layout, sizeof(layout), "u32_4x2 f%d", f);
+            mark_case("field", layout, v, 0, 0, 0);
+            IOReturn kr = call_transform(acc, src, dst, a, &cmd);
+            log_case("field", layout, v, 0, 0, 0, kr, cmd);
+            append_case_line("canary %s val=0x%x changed=%d\n", layout, v, canaries_check());
+        }
     }
 
     canaries_release();

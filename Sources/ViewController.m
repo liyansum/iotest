@@ -23,7 +23,7 @@
     title.textAlignment = NSTextAlignmentCenter;
 
     UILabel *note = [[UILabel alloc] init];
-    note.text = @"Safe test first. Targeted uses the u32 crop layout that the safe test accepts, walks y offsets outward, and checks canary surfaces for silent OOB writes. Full matrix may panic.\nAfter a reboot, check Files > ScalerProbe > last_case.txt or cases.log.";
+    note.text = @"Safe test first. Field sweep sets each 32/64-bit crop field to 0x40/0x100/0x1000 and checks canary surfaces for silent OOB writes. Full matrix may panic.\nAfter a reboot, check Files > ScalerProbe > last_case.txt or cases.log.";
     note.font = [UIFont systemFontOfSize:13];
     note.textColor = [UIColor secondaryLabelColor];
     note.numberOfLines = 0;
@@ -45,7 +45,7 @@
     [self.safeButton addTarget:self action:@selector(runSafe) forControlEvents:UIControlEventTouchUpInside];
 
     self.targetedButton = [UIButton buttonWithType:UIButtonTypeSystem];
-    [self.targetedButton setTitle:@"Run targeted u32 offsets" forState:UIControlStateNormal];
+    [self.targetedButton setTitle:@"Run field sweep" forState:UIControlStateNormal];
     [self.targetedButton addTarget:self action:@selector(runTargeted) forControlEvents:UIControlEventTouchUpInside];
 
     self.fullButton = [UIButton buttonWithType:UIButtonTypeSystem];
