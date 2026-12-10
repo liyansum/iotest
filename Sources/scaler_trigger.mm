@@ -475,11 +475,9 @@ static void probe_tile_offsets(IOSurfaceAcceleratorRef acc, IOSurfaceRef src) {
 static void probe_tile_targeted(IOSurfaceAcceleratorRef acc, IOSurfaceRef src) {
     // High-risk combos: plane extent (pitch * macroblock rows) is larger than
     // the IOSurface allocation, and the tile offset pushes it further past the end.
-    const uint32_t allocs[] = { 0x4000 };
-    const uint64_t ends[]   = { 0x100, 0x200, 0x400, 0x800 };
-    const uint32_t bpr = 0x200;
-    const uint32_t rows = 32;
-    const uint64_t extent = (uint64_t)bpr * rows;
+    const uint32_t allocs[] = { 0x2000, 0x4000, 0x8000 };
+    const uint32_t bprs[]   = { 0x40, 0x80, 0x100, 0x200 };
+    const uint32_t rows_arr[] = { 16, 32 };
     uint32_t cmd = 0;
 
     NSArray *extras = @[
@@ -494,24 +492,33 @@ static void probe_tile_targeted(IOSurfaceAcceleratorRef acc, IOSurfaceRef src) {
     ];
 
     for (size_t ai = 0; ai < sizeof(allocs)/sizeof(allocs[0]); ai++) {
-        for (size_t ei = 0; ei < sizeof(ends)/sizeof(ends[0]); ei++) {
-            uint32_t alloc = allocs[ai];
-            if (ends[ei] > alloc) continue;
-            uint64_t tile_off = alloc - ends[ei];
+        for (size_t bi = 0; bi < sizeof(bprs)/sizeof(bprs[0]); bi++) {
+            for (size_t ri = 0; ri < sizeof(rows_arr)/sizeof(rows_arr[0]); ri++) {
+                uint32_t alloc = allocs[ai];
+                uint32_t bpr = bprs[bi];
+                uint32_t rows = rows_arr[ri];
+                uint64_t extent = (uint64_t)bpr * rows;
+                if (extent > alloc) continue;
+                // Boundary case: plane data ends exactly at the surface end;
+                // the scaler may still write metadata/tile headers after it.
+                uint64_t tile_off = alloc - extent;
 
-            for (size_t xi = 0; xi < [extras count]; xi++) {
-                mark_case("tile2", "compressed-plane", (int64_t)tile_off, alloc, bpr, rows);
-                NSDictionary *plane = plane_dict(64, rows, bpr, tile_off, extent);
-                IOSurfaceRef dst = make_surface(64, rows, 'BGRA', alloc, extras[xi], @[ plane ]);
-                if (!dst) {
-                    log_both("tile2 surface fail off=0x%llx alloc=0x%x bpr=0x%x rows=%u extra=%zu",
-                             (unsigned long long)tile_off, alloc, bpr, rows, xi);
-                    continue;
+                for (size_t xi = 0; xi < [extras count]; xi++) {
+                    char layout[48];
+                    snprintf(layout, sizeof(layout), "compressed-plane e%zu", xi);
+                    mark_case("tile2", layout, (int64_t)tile_off, alloc, bpr, rows);
+                    NSDictionary *plane = plane_dict(64, rows, bpr, tile_off, extent);
+                    IOSurfaceRef dst = make_surface(64, rows, 'BGRA', alloc, extras[xi], @[ plane ]);
+                    if (!dst) {
+                        log_both("tile2 surface fail off=0x%llx alloc=0x%x bpr=0x%x rows=%u extra=%zu",
+                                 (unsigned long long)tile_off, alloc, bpr, rows, xi);
+                        continue;
+                    }
+                    CropU32_8 crop = { 0, 0, 64, rows, 0, 0, 32, 16 };
+                    IOReturn kr = call_transform(acc, src, dst, &crop, &cmd);
+                    log_case("tile2", layout, (int64_t)tile_off, alloc, bpr, rows, kr, cmd);
+                    CFRelease(dst);
                 }
-                CropU32_8 crop = { 0, 0, 64, rows, 0, 0, 32, 16 };
-                IOReturn kr = call_transform(acc, src, dst, &crop, &cmd);
-                log_case("tile2", "compressed-plane", (int64_t)tile_off, alloc, bpr, rows, kr, cmd);
-                CFRelease(dst);
             }
         }
     }
