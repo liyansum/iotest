@@ -7,6 +7,7 @@
 @property (nonatomic, strong) UIButton *safeButton;
 @property (nonatomic, strong) UIButton *targetedButton;
 @property (nonatomic, strong) UIButton *tileButton;
+@property (nonatomic, strong) UIButton *cropButton;
 @property (nonatomic, strong) UIButton *fullButton;
 @end
 
@@ -24,7 +25,7 @@
     title.textAlignment = NSTextAlignmentCenter;
 
     UILabel *note = [[UILabel alloc] init];
-    note.text = @"Safe test first. Tile targeted runs the high-risk compressed-plane combos (pitch 0x200 x 32 rows, alloc 0x1000/0x2000/0x4000). Full matrix may panic.\nAfter a reboot, check Files > ScalerProbe > last_case.txt or cases.log.";
+    note.text = @"Safe test first. Crop 0x100000 tests the three crop layouts that produced the 4 GiB DART panic, one by one. Full matrix may panic.\nAfter a reboot, check Files > ScalerProbe > last_case.txt or cases.log.";
     note.font = [UIFont systemFontOfSize:13];
     note.textColor = [UIColor secondaryLabelColor];
     note.numberOfLines = 0;
@@ -53,12 +54,16 @@
     [self.tileButton setTitle:@"Run tile targeted" forState:UIControlStateNormal];
     [self.tileButton addTarget:self action:@selector(runTileTargeted) forControlEvents:UIControlEventTouchUpInside];
 
+    self.cropButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    [self.cropButton setTitle:@"Run crop 0x100000" forState:UIControlStateNormal];
+    [self.cropButton addTarget:self action:@selector(runCrop100000) forControlEvents:UIControlEventTouchUpInside];
+
     self.fullButton = [UIButton buttonWithType:UIButtonTypeSystem];
     [self.fullButton setTitle:@"Run full matrix (may panic)" forState:UIControlStateNormal];
     [self.fullButton addTarget:self action:@selector(confirmFull) forControlEvents:UIControlEventTouchUpInside];
 
     UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:
-                          @[ title, note, self.statusLabel, self.safeButton, self.targetedButton, self.tileButton, self.fullButton, self.lastCaseLabel ]];
+                          @[ title, note, self.statusLabel, self.safeButton, self.targetedButton, self.tileButton, self.cropButton, self.fullButton, self.lastCaseLabel ]];
     stack.axis = UILayoutConstraintAxisVertical;
     stack.spacing = 16;
     stack.translatesAutoresizingMaskIntoConstraints = NO;
@@ -93,6 +98,10 @@
     [self runProbe:3];
 }
 
+- (void)runCrop100000 {
+    [self runProbe:4];
+}
+
 - (void)confirmFull {
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Full matrix"
                                                                    message:@"This will exercise malformed crop layouts and may panic the device. Continue?"
@@ -108,8 +117,9 @@
     self.safeButton.enabled = NO;
     self.targetedButton.enabled = NO;
     self.tileButton.enabled = NO;
+    self.cropButton.enabled = NO;
     self.fullButton.enabled = NO;
-    NSString *name = mode == 0 ? @"safe test" : (mode == 1 ? @"field sweep" : (mode == 3 ? @"tile targeted" : @"full matrix"));
+    NSString *name = mode == 0 ? @"safe test" : (mode == 1 ? @"field sweep" : (mode == 3 ? @"tile targeted" : (mode == 4 ? @"crop 0x100000" : @"full matrix")));
     self.statusLabel.text = [NSString stringWithFormat:@"running %@...", name];
 
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -119,6 +129,7 @@
             self.safeButton.enabled = YES;
             self.targetedButton.enabled = YES;
             self.tileButton.enabled = YES;
+            self.cropButton.enabled = YES;
             self.fullButton.enabled = YES;
             [self refreshLastCase];
         });
