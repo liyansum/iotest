@@ -185,13 +185,22 @@ static void mark_case(const char *tag, const char *layout, int64_t off,
                      tag, layout, (unsigned long long)off, alloc, bpr, rows);
 }
 
+static void log_both(const char *fmt, ...) {
+    char buf[1024];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    fprintf(stderr, "%s\n", buf);
+    fflush(stderr);
+    NSLog(@"%s", buf);
+    append_case_line("%s\n", buf);
+}
+
 static void log_case(const char *tag, const char *layout, int64_t off, uint32_t alloc,
                      uint32_t bpr, uint32_t mb_rows, IOReturn kr, uint32_t cmd) {
-    fprintf(stderr, "[case] %s layout=%s off=0x%llx alloc=0x%x bpr=0x%x rows=%u -> kr=0x%x cmd=%u\n",
-            tag, layout, (unsigned long long)off, alloc, bpr, mb_rows, kr, cmd);
-    fflush(stderr);
-    append_case_line("result %s %s off=0x%llx kr=0x%x cmd=%u\n",
-                     tag, layout, (unsigned long long)off, kr, cmd);
+    log_both("[case] %s layout=%s off=0x%llx alloc=0x%x bpr=0x%x rows=%u -> kr=0x%x cmd=%u",
+             tag, layout, (unsigned long long)off, alloc, bpr, mb_rows, kr, cmd);
 }
 
 #define CANARY_COUNT 64
@@ -466,8 +475,8 @@ static void probe_tile_offsets(IOSurfaceAcceleratorRef acc, IOSurfaceRef src) {
 static void probe_tile_targeted(IOSurfaceAcceleratorRef acc, IOSurfaceRef src) {
     // High-risk combos: plane extent (pitch * macroblock rows) is larger than
     // the IOSurface allocation, and the tile offset pushes it further past the end.
-    const uint32_t allocs[] = { 0x1000, 0x2000, 0x4000 };
-    const uint64_t ends[]   = { 0, 0x100 };
+    const uint32_t allocs[] = { 0x4000 };
+    const uint64_t ends[]   = { 0x100, 0x200, 0x400, 0x800 };
     const uint32_t bpr = 0x200;
     const uint32_t rows = 32;
     const uint64_t extent = (uint64_t)bpr * rows;
@@ -491,11 +500,15 @@ static void probe_tile_targeted(IOSurfaceAcceleratorRef acc, IOSurfaceRef src) {
             uint64_t tile_off = alloc - ends[ei];
 
             for (size_t xi = 0; xi < [extras count]; xi++) {
+                mark_case("tile2", "compressed-plane", (int64_t)tile_off, alloc, bpr, rows);
                 NSDictionary *plane = plane_dict(64, rows, bpr, tile_off, extent);
                 IOSurfaceRef dst = make_surface(64, rows, 'BGRA', alloc, extras[xi], @[ plane ]);
-                if (!dst) continue;
+                if (!dst) {
+                    log_both("tile2 surface fail off=0x%llx alloc=0x%x bpr=0x%x rows=%u extra=%zu",
+                             (unsigned long long)tile_off, alloc, bpr, rows, xi);
+                    continue;
+                }
                 CropU32_8 crop = { 0, 0, 64, rows, 0, 0, 32, 16 };
-                mark_case("tile2", "compressed-plane", (int64_t)tile_off, alloc, bpr, rows);
                 IOReturn kr = call_transform(acc, src, dst, &crop, &cmd);
                 log_case("tile2", "compressed-plane", (int64_t)tile_off, alloc, bpr, rows, kr, cmd);
                 CFRelease(dst);
@@ -505,12 +518,17 @@ static void probe_tile_targeted(IOSurfaceAcceleratorRef acc, IOSurfaceRef src) {
 }
 
 int run_scaler_probe(int full) {
-    if (!load_iosurface() || !load_accelerator()) return -1;
+    BOOL ios_ok = load_iosurface();
+    BOOL acc_ok = load_accelerator();
+    if (!ios_ok || !acc_ok) {
+        log_both("init fail iosurface=%d accelerator=%d", ios_ok, acc_ok);
+        return -1;
+    }
 
     IOSurfaceAcceleratorRef acc = NULL;
     IOReturn kr = gCreate(kCFAllocatorDefault, NULL, &acc);
     if (kr != kIOReturnSuccess || !acc) {
-        fprintf(stderr, "[-] IOSurfaceAcceleratorCreate: 0x%x\n", kr);
+        log_both("accelerator create fail kr=0x%x acc=%p", kr, acc);
         return -1;
     }
 
@@ -518,16 +536,21 @@ int run_scaler_probe(int full) {
     IOSurfaceRef src = make_surface(64, 64, 'BGRA', 64 * 64 * 4, nil, nil);
     IOSurfaceRef dst = make_surface(32, 32, 'BGRA', 32 * 32 * 4, nil, nil);
     if (!src || !dst) {
-        fprintf(stderr, "[-] base surface create failed\n");
+        log_both("base surface create fail src=%p dst=%p", src, dst);
         if (src) CFRelease(src);
         if (dst) CFRelease(dst);
         return -1;
     }
 
     if (full == 0) {
-        uint32_t cmd = 0;
-        IOReturn safe = call_transform_safe(acc, src, dst, &cmd);
-        log_case("safe", "u32_8", 0, 0, 0, 0, safe, cmd);
+        IOReturn safe = kIOReturnError;
+        for (int attempt = 0; attempt < 5; attempt++) {
+            uint32_t cmd = 0;
+            safe = call_transform_safe(acc, src, dst, &cmd);
+            log_case("safe", "u32_8", 0, 0, 0, 0, safe, cmd);
+            if (safe == kIOReturnSuccess) break;
+            usleep(300000);
+        }
         CFRelease(src);
         CFRelease(dst);
         return (safe == kIOReturnSuccess) ? 0 : -1;
