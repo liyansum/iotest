@@ -35,7 +35,16 @@ static IOSurfaceAcceleratorTransformFn gTransform = NULL;
 
 static BOOL load_accelerator(void) {
     if (gCreate && gTransform) return YES;
-    void *h = dlopen("/System/Library/PrivateFrameworks/IOSurfaceAccelerator.framework/IOSurfaceAccelerator", RTLD_NOW);
+    const char *paths[] = {
+        "/System/Library/PrivateFrameworks/IOSurfaceAccelerator.framework/IOSurfaceAccelerator",
+        "/System/Library/Frameworks/IOSurfaceAccelerator.framework/IOSurfaceAccelerator",
+        "IOSurfaceAccelerator.framework/IOSurfaceAccelerator",
+    };
+    void *h = NULL;
+    for (size_t i = 0; i < sizeof(paths)/sizeof(paths[0]); i++) {
+        h = dlopen(paths[i], RTLD_NOW);
+        if (h) break;
+    }
     if (!h) {
         fprintf(stderr, "[-] dlopen IOSurfaceAccelerator: %s\n", dlerror());
         return NO;
