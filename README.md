@@ -2,8 +2,13 @@
 
 iOS 27.0.1 / 27.2 `AppleM2ScalerCSCDriver` IOSurface region-validation probe.
 
-The app has two buttons:
+Main probes:
 
+- **LZBITMAP leak (CVE-2026-113910)** — creates a crafted `com.apple.decmpfs`
+  file (type 13, LZBITMAP, copy period 0), sets `UF_COMPRESSED`, and page-ins
+  16 x 64 KiB chunks. On iOS 27.0.1 the kernel decoder copies uninitialized
+  page-pool memory into the file mapping; the app writes it to
+  `Documents/lzbitmap_leak.bin` and logs pointer-looking qwords. Fixed in 27.2.
 - **Run safe test** — one valid 64x64 -> 32x32 transform. Confirms the
   `IOSurfaceAccelerator` path works and returns a status.
 - **Run full matrix** — crop-rectangle y offsets and compressed/tile plane

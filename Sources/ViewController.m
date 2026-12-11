@@ -1,6 +1,7 @@
 #import "ViewController.h"
 #import "scaler_trigger.h"
 #import "uaf_trigger.h"
+#import "lzbitmap_probe.h"
 
 @interface ViewController ()
 @property (nonatomic, strong) UILabel *statusLabel;
@@ -20,6 +21,7 @@
 @property (nonatomic, strong) UIButton *uafButton;
 @property (nonatomic, strong) UIButton *uafDetectButton;
 @property (nonatomic, strong) UIButton *openProbeButton;
+@property (nonatomic, strong) UIButton *lzButton;
 @end
 
 @implementation ViewController
@@ -36,7 +38,7 @@
     title.textAlignment = NSTextAlignmentCenter;
 
     UILabel *note = [[UILabel alloc] init];
-    note.text = @"Safe test first. Direct IOKit checks the 420f stride OOB inside plane2. Direct cross removes the absorb plane and checks 8 victim surfaces allocated after the destination. UAF calibrate verifies IOSurfaceRoot selector 17's async contract; the lockdeg test races the notify-registry teardown (public CVE-2026-112477, may panic).\nAfter a reboot, check Files > ScalerProbe > last_case.txt, cases.log or uaf.log.";
+    note.text = @"Safe test first. Direct IOKit checks the 420f stride OOB inside plane2. Direct cross removes the absorb plane and checks 8 victim surfaces allocated after the destination. UAF calibrate verifies IOSurfaceRoot selector 17's async contract; the lockdeg test races the notify-registry teardown (public CVE-2026-112477, may panic).\nLZBITMAP leak creates a crafted decmpfs file (CVE-2026-113910) and page-ins it to dump uninitialized kernel pages; fixed in 27.2.\nAfter a reboot, check Files > ScalerProbe > last_case.txt, cases.log, uaf.log or lzbitmap.log.";
     note.font = [UIFont systemFontOfSize:13];
     note.textColor = [UIColor secondaryLabelColor];
     note.numberOfLines = 0;
@@ -113,8 +115,12 @@
     [self.openProbeButton setTitle:@"Kext open probe (AVD/AVE)" forState:UIControlStateNormal];
     [self.openProbeButton addTarget:self action:@selector(runOpenProbe) forControlEvents:UIControlEventTouchUpInside];
 
+    self.lzButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    [self.lzButton setTitle:@"LZBITMAP leak (CVE-2026-113910)" forState:UIControlStateNormal];
+    [self.lzButton addTarget:self action:@selector(runLzbitmap) forControlEvents:UIControlEventTouchUpInside];
+
     UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:
-                          @[ title, note, self.statusLabel, self.safeButton, self.targetedButton, self.tileButton, self.cropButton, self.directButton, self.crossButton, self.readButton, self.readAButton, self.metaButton, self.uafCalButton, self.uafButton, self.uafDetectButton, self.openProbeButton, self.exportButton, self.fullButton, self.lastCaseLabel ]];
+                          @[ title, note, self.statusLabel, self.lzButton, self.safeButton, self.targetedButton, self.tileButton, self.cropButton, self.directButton, self.crossButton, self.readButton, self.readAButton, self.metaButton, self.uafCalButton, self.uafButton, self.uafDetectButton, self.openProbeButton, self.exportButton, self.fullButton, self.lastCaseLabel ]];
     stack.axis = UILayoutConstraintAxisVertical;
     stack.spacing = 16;
     stack.translatesAutoresizingMaskIntoConstraints = NO;
@@ -196,7 +202,7 @@
     NSArray *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
     NSString *dir = docs.firstObject;
     NSMutableArray *items = [NSMutableArray array];
-    for (NSString *name in @[ @"cases.log", @"last_case.txt", @"uaf.log", @"uaf_last.txt" ]) {
+    for (NSString *name in @[ @"cases.log", @"last_case.txt", @"uaf.log", @"uaf_last.txt", @"lzbitmap.log", @"lzbitmap_last.txt", @"lzbitmap_leak.bin" ]) {
         NSString *p = [dir stringByAppendingPathComponent:name];
         if ([[NSFileManager defaultManager] fileExistsAtPath:p]) {
             [items addObject:[NSURL fileURLWithPath:p]];
@@ -242,6 +248,48 @@
     [self runUaf:4];
 }
 
+- (void)runLzbitmap {
+    self.lzButton.enabled = NO;
+    self.safeButton.enabled = NO;
+    self.targetedButton.enabled = NO;
+    self.tileButton.enabled = NO;
+    self.cropButton.enabled = NO;
+    self.directButton.enabled = NO;
+    self.crossButton.enabled = NO;
+    self.readButton.enabled = NO;
+    self.readAButton.enabled = NO;
+    self.metaButton.enabled = NO;
+    self.fullButton.enabled = NO;
+    self.uafCalButton.enabled = NO;
+    self.uafButton.enabled = NO;
+    self.uafDetectButton.enabled = NO;
+    self.openProbeButton.enabled = NO;
+    self.statusLabel.text = @"running LZBITMAP leak (16 pages)...";
+
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        int r = run_lzbitmap_probe(16);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self.statusLabel.text = [NSString stringWithFormat:@"run_lzbitmap_probe(16) = %d\nleak: Documents/lzbitmap_leak.bin", r];
+            self.safeButton.enabled = YES;
+            self.targetedButton.enabled = YES;
+            self.tileButton.enabled = YES;
+            self.cropButton.enabled = YES;
+            self.directButton.enabled = YES;
+            self.crossButton.enabled = YES;
+            self.readButton.enabled = YES;
+            self.readAButton.enabled = YES;
+            self.metaButton.enabled = YES;
+            self.fullButton.enabled = YES;
+            self.uafCalButton.enabled = YES;
+            self.uafButton.enabled = YES;
+            self.uafDetectButton.enabled = YES;
+            self.openProbeButton.enabled = YES;
+            self.lzButton.enabled = YES;
+            [self refreshLastCase];
+        });
+    });
+}
+
 - (void)confirmUaf {
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"IOSurface UAF (lockdeg)"
                                                                    message:@"Registers selector 17, hammers IOSurfaceLock/Unlock, then closes the connection to race the notify-registry teardown. This is the public CVE-2026-112477 trigger and may panic the device. Continue?"
@@ -268,6 +316,7 @@
     self.uafButton.enabled = NO;
     self.uafDetectButton.enabled = NO;
     self.openProbeButton.enabled = NO;
+    self.lzButton.enabled = NO;
     NSString *uafName = mode == 0 ? @"UAF calibrate"
                        : (mode == 3 ? @"UAF detect (state machine + post-close)"
                        : (mode == 4 ? @"kext open probe (AVD/AVE)" : @"IOSurface UAF lockdeg"));
@@ -291,6 +340,7 @@
             self.uafButton.enabled = YES;
             self.uafDetectButton.enabled = YES;
             self.openProbeButton.enabled = YES;
+            self.lzButton.enabled = YES;
             [self refreshLastCase];
         });
     });
@@ -307,6 +357,7 @@
     self.readAButton.enabled = NO;
     self.metaButton.enabled = NO;
     self.fullButton.enabled = NO;
+    self.lzButton.enabled = NO;
     NSString *name = mode == 0 ? @"safe test" : (mode == 1 ? @"field sweep" : (mode == 3 ? @"tile targeted" : (mode == 4 ? @"crop 0x100000" : (mode == 5 ? @"direct IOKit" : (mode == 6 ? @"direct cross" : (mode == 7 ? @"read/leak matrix" : (mode == 8 ? @"read A p3" : (mode == 9 ? @"metadata matrix" : @"full matrix"))))))));
     self.statusLabel.text = [NSString stringWithFormat:@"running %@...", name];
 
@@ -324,6 +375,7 @@
             self.readAButton.enabled = YES;
             self.metaButton.enabled = YES;
             self.fullButton.enabled = YES;
+            self.lzButton.enabled = YES;
             [self refreshLastCase];
         });
     });
