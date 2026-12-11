@@ -2,9 +2,12 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <mach/mach.h>
+#include <pthread.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -72,6 +75,42 @@ static int looksLikeKernelPointer(uint64_t q) {
     return 0;
 }
 
+// Each thread takes a syscall (allocating a 16 KiB kernel stack) and exits.
+// Bulk create/join overflows the kernel stack cache and returns stack pages
+// to the page pool, where the decmpfs output allocation can recycle them.
+static void *lz_spray_thread(void *arg) {
+    volatile pid_t p = getpid();
+    volatile uint32_t pid = (uint32_t)p;
+    (void)pid;
+    return NULL;
+}
+
+static void lz_spray_threads(int n) {
+    for (int i = 0; i < n; i++) {
+        pthread_t tid;
+        if (pthread_create(&tid, NULL, lz_spray_thread, NULL) == 0) {
+            pthread_join(tid, NULL);
+        }
+    }
+}
+
+// Churn the ipc.port zone and the per-space port-name entry table.
+static void lz_spray_ports(int n) {
+    mach_port_t *ports = calloc((size_t)n, sizeof(mach_port_t));
+    if (!ports) return;
+    int got = 0;
+    for (int i = 0; i < n; i++) {
+        mach_port_t p = MACH_PORT_NULL;
+        if (mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &p) == KERN_SUCCESS) {
+            ports[got++] = p;
+        }
+    }
+    for (int i = 0; i < got; i++) {
+        mach_port_destroy(mach_task_self(), ports[i]);
+    }
+    free(ports);
+}
+
 static unsigned summarizePage(FILE *log, const uint8_t *p, int index, size_t *outNonzero) {
     size_t nonzero = 0;
     unsigned kptr = 0;
@@ -113,7 +152,7 @@ static unsigned summarizePage(FILE *log, const uint8_t *p, int index, size_t *ou
 }
 
 int run_lzbitmap_probe(int loops) {
-    if (loops <= 0) loops = 16;
+    if (loops <= 0) loops = 64;
     if (loops > 256) loops = 256;
 
     NSString *dir = LZDocsDir();
@@ -148,6 +187,11 @@ int run_lzbitmap_probe(int loops) {
     lz_chunk(hdr + 192);
     put24(hdr + 364, 6);           // terminator
 
+    LZLog(log, @"spray: threads=256 ports=2048");
+    lz_spray_threads(256);
+    lz_spray_ports(2048);
+    LZLog(log, @"spray done");
+
     uint8_t *page = malloc(LZ_PAGE);
     if (!page) {
         LZLog(log, @"malloc page failed");
@@ -163,6 +207,11 @@ int run_lzbitmap_probe(int loops) {
     size_t totalNonzero = 0;
 
     for (int i = 0; i < loops; i++) {
+        if (i > 0 && (i % 16) == 0) {
+            LZLog(log, @"re-spray at loop %d", i);
+            lz_spray_threads(64);
+            lz_spray_ports(512);
+        }
         @autoreleasepool {
             unlink(target.UTF8String);
             int fd = open(target.UTF8String, O_CREAT | O_TRUNC | O_RDWR, 0644);
