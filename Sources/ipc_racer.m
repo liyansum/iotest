@@ -3,6 +3,7 @@
 #include <errno.h>
 #include <mach/mach.h>
 #include <mach/mach_port.h>
+#include <mach/port.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdarg.h>
@@ -77,6 +78,17 @@ static int make_recv_port(mach_port_t *out) {
     return 0;
 }
 
+static uint32_t read_mscount(mach_port_t name) {
+    mach_port_status_t st;
+    mach_msg_type_number_t cnt = MACH_PORT_RECEIVE_STATUS_COUNT;
+    memset(&st, 0, sizeof(st));
+    kern_return_t kr = mach_port_get_attributes((ipc_space_t)mach_task_self(), name,
+                                                MACH_PORT_RECEIVE_STATUS,
+                                                (mach_port_info_t)&st, &cnt);
+    if (kr != KERN_SUCCESS) return 0;
+    return st.mps_mscount;
+}
+
 static kern_return_t request_notify(mach_port_t send, mach_port_t notify, uint32_t sync) {
     mach_port_t prev = MACH_PORT_NULL;
     kern_return_t kr = mach_port_request_notification((ipc_space_t)mach_task_self(), send, 0x1234, sync,
@@ -97,25 +109,34 @@ static kern_return_t cancel_notify(mach_port_t send) {
     return kr;
 }
 
-static kern_return_t send_one(mach_port_t dst) {
+// Send a complex message carrying a MAKE_SEND descriptor for dst.  The
+// descriptor makes a send right in the receiver, bumping dst's mscount; the
+// send-possible notification mark path runs when mscount reaches sync.
+static kern_return_t send_make_send(mach_port_t dst) {
     struct {
         mach_msg_header_t hdr;
-        char body[32];
+        mach_msg_body_t body;
+        mach_msg_port_descriptor_t desc;
     } msg;
     memset(&msg, 0, sizeof(msg));
-    msg.hdr.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND, 0);
-    msg.hdr.msgh_size = sizeof(mach_msg_header_t);
+    msg.hdr.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND, 0) | MACH_MSGH_BITS_COMPLEX;
+    msg.hdr.msgh_size = sizeof(msg);
     msg.hdr.msgh_remote_port = dst;
     msg.hdr.msgh_local_port = MACH_PORT_NULL;
     msg.hdr.msgh_id = 0x1234;
-    return mach_msg(&msg.hdr, MACH_SEND_MSG | MACH_SEND_TIMEOUT, msg.hdr.msgh_size, 0,
+    msg.body.msgh_descriptor_count = 1;
+    msg.desc.name = dst;
+    msg.desc.type = (uint8_t)MACH_MSG_TYPE_MAKE_SEND;
+    msg.desc.disposition = (uint8_t)MACH_MSG_TYPE_MAKE_SEND;
+    msg.desc.deallocate = FALSE;
+    return mach_msg(&msg.hdr, MACH_SEND_MSG | MACH_SEND_TIMEOUT, sizeof(msg), 0,
                     MACH_PORT_NULL, 1, MACH_PORT_NULL);
 }
 
 static void *sender_thread(void *arg) {
     (void)arg;
     while (!atomic_load(&gStop)) {
-        send_one(gTargetSend);
+        send_make_send(gTargetSend);
         atomic_fetch_add(&gSends, 1);
     }
     return NULL;
@@ -125,12 +146,19 @@ static void *recv_thread(void *arg) {
     (void)arg;
     struct {
         mach_msg_header_t hdr;
-        char body[128];
+        mach_msg_body_t body;
+        mach_msg_port_descriptor_t desc;
+        char pad[128];
     } msg;
     while (!atomic_load(&gStop)) {
         memset(&msg, 0, sizeof(msg));
-        mach_msg(&msg.hdr, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0, sizeof(msg),
-                 gTargetRecv, 1, MACH_PORT_NULL);
+        kern_return_t kr = mach_msg(&msg.hdr, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0, sizeof(msg),
+                                    gTargetRecv, 1, MACH_PORT_NULL);
+        if (kr == MACH_MSG_SUCCESS && (msg.hdr.msgh_bits & MACH_MSGH_BITS_COMPLEX)) {
+            if (msg.body.msgh_descriptor_count >= 1 && msg.desc.name != MACH_PORT_NULL) {
+                mach_port_deallocate((ipc_space_t)mach_task_self(), msg.desc.name);
+            }
+        }
     }
     return NULL;
 }
@@ -155,7 +183,7 @@ static void *cancel_thread(void *arg) {
     (void)arg;
     while (!atomic_load(&gStop)) {
         kern_return_t c = cancel_notify(gTargetSend);
-        kern_return_t r = request_notify(gTargetSend, gNotifyRecv, 1);
+        kern_return_t r = request_notify(gTargetSend, gNotifyRecv, read_mscount(gTargetSend) + 1);
         if ((c != KERN_SUCCESS || r != KERN_SUCCESS) && !atomic_exchange(&gCancelErrLogged, 1)) {
             ILog(@"cancel/request error: cancel=%#x request=%#x", c, r);
         }
@@ -173,7 +201,7 @@ static void *grow_thread(void *arg) {
         for (int i = 0; i < batch && n + i < MAX_FILLERS && !atomic_load(&gStop); i++) {
             mach_port_t p = MACH_PORT_NULL;
             if (make_recv_port(&p) != 0) break;
-            kern_return_t kr = request_notify(p, gNotifyRecv, 1);
+            kern_return_t kr = request_notify(p, gNotifyRecv, read_mscount(p) + 1);
             if (kr != KERN_SUCCESS) {
                 mach_port_destroy((ipc_space_t)mach_task_self(), p);
                 break;
@@ -203,15 +231,16 @@ static int calibrate(void) {
         if (n) mach_port_destroy((ipc_space_t)mach_task_self(), n);
         return -1;
     }
-    kern_return_t kr = request_notify(p, n, 1);
-    ILog(@"calib: request_notify(sync=1) = %#x", kr);
+    uint32_t msc = read_mscount(p);
+    kern_return_t kr = request_notify(p, n, msc + 1);
+    ILog(@"calib: mscount=%u request_notify(sync=%u) = %#x", msc, msc + 1, kr);
     if (kr != KERN_SUCCESS) {
         mach_port_destroy((ipc_space_t)mach_task_self(), p);
         mach_port_destroy((ipc_space_t)mach_task_self(), n);
         return -1;
     }
 
-    send_one(p);
+    send_make_send(p);
 
     struct {
         mach_msg_header_t hdr;
@@ -260,7 +289,7 @@ int run_ipc_racer(int seconds) {
             break;
         }
         gTargetSend = gTargetRecv;
-        request_notify(gTargetSend, gNotifyRecv, 1);
+        request_notify(gTargetSend, gNotifyRecv, read_mscount(gTargetSend) + 1);
 
         atomic_store(&gStop, 0);
         pthread_t senders[SENDER_THREADS], rx, nx, cx, gx;
