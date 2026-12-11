@@ -28,6 +28,7 @@ static _Atomic int gStop = 0;
 static _Atomic unsigned long gSends = 0;
 static _Atomic unsigned long gCancels = 0;
 static _Atomic unsigned long gGrows = 0;
+static _Atomic uint32_t gTargetMscount = 0;
 
 static mach_port_t gTargetRecv = MACH_PORT_NULL;
 static mach_port_t gTargetSend = MACH_PORT_NULL;
@@ -158,7 +159,6 @@ static void *notify_thread(void *arg) {
     return NULL;
 }
 
-static _Atomic uint32_t gTargetMscount = 0;
 static _Atomic int gCancelErrLogged = 0;
 
 static void *cancel_thread(void *arg) {
