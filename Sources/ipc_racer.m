@@ -114,9 +114,8 @@ static kern_return_t send_make_send(mach_port_t dst) {
     msg.hdr.msgh_id = 0x1234;
     msg.body.msgh_descriptor_count = 1;
     msg.desc.name = dst;
-    msg.desc.type = (uint8_t)MACH_MSG_TYPE_MAKE_SEND;
+    msg.desc.type = MACH_MSG_PORT_DESCRIPTOR;
     msg.desc.disposition = (uint8_t)MACH_MSG_TYPE_MAKE_SEND;
-    msg.desc.deallocate = FALSE;
     return mach_msg(&msg.hdr, MACH_SEND_MSG | MACH_SEND_TIMEOUT, sizeof(msg), 0,
                     MACH_PORT_NULL, 1, MACH_PORT_NULL);
 }
