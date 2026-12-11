@@ -2,6 +2,7 @@
 #import "scaler_trigger.h"
 #import "uaf_trigger.h"
 #import "lzbitmap_probe.h"
+#import "ipc_racer.h"
 
 @interface ViewController ()
 @property (nonatomic, strong) UILabel *statusLabel;
@@ -22,6 +23,7 @@
 @property (nonatomic, strong) UIButton *uafDetectButton;
 @property (nonatomic, strong) UIButton *openProbeButton;
 @property (nonatomic, strong) UIButton *lzButton;
+@property (nonatomic, strong) UIButton *ipcButton;
 @end
 
 @implementation ViewController
@@ -38,7 +40,7 @@
     title.textAlignment = NSTextAlignmentCenter;
 
     UILabel *note = [[UILabel alloc] init];
-    note.text = @"Safe test first. Direct IOKit checks the 420f stride OOB inside plane2. Direct cross removes the absorb plane and checks 8 victim surfaces allocated after the destination. UAF calibrate verifies IOSurfaceRoot selector 17's async contract; the lockdeg test races the notify-registry teardown (public CVE-2026-112477, may panic).\nLZBITMAP leak creates a crafted decmpfs file (CVE-2026-113910) and page-ins it to dump uninitialized kernel pages; fixed in 27.2.\nAfter a reboot, check Files > ScalerProbe > last_case.txt, cases.log, uaf.log or lzbitmap.log.";
+    note.text = @"Safe test first. Direct IOKit checks the 420f stride OOB inside plane2. Direct cross removes the absorb plane and checks 8 victim surfaces allocated after the destination. UAF calibrate verifies IOSurfaceRoot selector 17's async contract; the lockdeg test races the notify-registry teardown (public CVE-2026-112477, may panic).\nLZBITMAP leak creates a crafted decmpfs file (CVE-2026-113910) and page-ins it to dump uninitialized kernel pages; fixed in 27.2.\nIPC port-request race targets the ipc_port request table mark/grow/cancel paths (CVE-2026-112507 class, may panic).\nAfter a reboot, check Files > ScalerProbe > last_case.txt, cases.log, uaf.log, lzbitmap.log or ipc.log.";
     note.font = [UIFont systemFontOfSize:13];
     note.textColor = [UIColor secondaryLabelColor];
     note.numberOfLines = 0;
@@ -119,8 +121,12 @@
     [self.lzButton setTitle:@"LZBITMAP leak (CVE-2026-113910)" forState:UIControlStateNormal];
     [self.lzButton addTarget:self action:@selector(runLzbitmap) forControlEvents:UIControlEventTouchUpInside];
 
+    self.ipcButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    [self.ipcButton setTitle:@"IPC port-request race (may panic)" forState:UIControlStateNormal];
+    [self.ipcButton addTarget:self action:@selector(confirmIpcRace) forControlEvents:UIControlEventTouchUpInside];
+
     UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:
-                          @[ title, note, self.statusLabel, self.lzButton, self.safeButton, self.targetedButton, self.tileButton, self.cropButton, self.directButton, self.crossButton, self.readButton, self.readAButton, self.metaButton, self.uafCalButton, self.uafButton, self.uafDetectButton, self.openProbeButton, self.exportButton, self.fullButton, self.lastCaseLabel ]];
+                          @[ title, note, self.statusLabel, self.lzButton, self.ipcButton, self.safeButton, self.targetedButton, self.tileButton, self.cropButton, self.directButton, self.crossButton, self.readButton, self.readAButton, self.metaButton, self.uafCalButton, self.uafButton, self.uafDetectButton, self.openProbeButton, self.exportButton, self.fullButton, self.lastCaseLabel ]];
     stack.axis = UILayoutConstraintAxisVertical;
     stack.spacing = 16;
     stack.translatesAutoresizingMaskIntoConstraints = NO;
@@ -202,7 +208,7 @@
     NSArray *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
     NSString *dir = docs.firstObject;
     NSMutableArray *items = [NSMutableArray array];
-    for (NSString *name in @[ @"cases.log", @"last_case.txt", @"uaf.log", @"uaf_last.txt", @"lzbitmap.log", @"lzbitmap_last.txt", @"lzbitmap_leak.bin" ]) {
+    for (NSString *name in @[ @"cases.log", @"last_case.txt", @"uaf.log", @"uaf_last.txt", @"lzbitmap.log", @"lzbitmap_last.txt", @"lzbitmap_leak.bin", @"ipc.log", @"ipc_last.txt" ]) {
         NSString *p = [dir stringByAppendingPathComponent:name];
         if ([[NSFileManager defaultManager] fileExistsAtPath:p]) {
             [items addObject:[NSURL fileURLWithPath:p]];
@@ -250,6 +256,7 @@
 
 - (void)runLzbitmap {
     self.lzButton.enabled = NO;
+    self.ipcButton.enabled = NO;
     self.safeButton.enabled = NO;
     self.targetedButton.enabled = NO;
     self.tileButton.enabled = NO;
@@ -285,6 +292,36 @@
             self.uafDetectButton.enabled = YES;
             self.openProbeButton.enabled = YES;
             self.lzButton.enabled = YES;
+            self.ipcButton.enabled = YES;
+            [self refreshLastCase];
+        });
+    });
+}
+
+- (void)confirmIpcRace {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"IPC port-request race"
+                                                                   message:@"Races the send-possible notification mark path against request-table grow/cancel. This targets the CVE-2026-112507 class (ipc_port request table) and may panic the device. Continue?"
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Run" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+        [self runIpcRace];
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)runIpcRace {
+    NSArray *buttons = @[ self.lzButton, self.ipcButton, self.safeButton, self.targetedButton,
+                          self.tileButton, self.cropButton, self.directButton, self.crossButton,
+                          self.readButton, self.readAButton, self.metaButton, self.fullButton,
+                          self.uafCalButton, self.uafButton, self.uafDetectButton, self.openProbeButton ];
+    for (UIButton *b in buttons) b.enabled = NO;
+    self.statusLabel.text = @"running IPC port-request race (40s)...";
+
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        int r = run_ipc_racer(20);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self.statusLabel.text = [NSString stringWithFormat:@"run_ipc_racer(20) = %d\nlogs: ipc.log / ipc_last.txt", r];
+            for (UIButton *b in buttons) b.enabled = YES;
             [self refreshLastCase];
         });
     });
@@ -317,6 +354,7 @@
     self.uafDetectButton.enabled = NO;
     self.openProbeButton.enabled = NO;
     self.lzButton.enabled = NO;
+    self.ipcButton.enabled = NO;
     NSString *uafName = mode == 0 ? @"UAF calibrate"
                        : (mode == 3 ? @"UAF detect (state machine + post-close)"
                        : (mode == 4 ? @"kext open probe (AVD/AVE)" : @"IOSurface UAF lockdeg"));
@@ -341,6 +379,7 @@
             self.uafDetectButton.enabled = YES;
             self.openProbeButton.enabled = YES;
             self.lzButton.enabled = YES;
+            self.ipcButton.enabled = YES;
             [self refreshLastCase];
         });
     });
@@ -358,6 +397,7 @@
     self.metaButton.enabled = NO;
     self.fullButton.enabled = NO;
     self.lzButton.enabled = NO;
+    self.ipcButton.enabled = NO;
     NSString *name = mode == 0 ? @"safe test" : (mode == 1 ? @"field sweep" : (mode == 3 ? @"tile targeted" : (mode == 4 ? @"crop 0x100000" : (mode == 5 ? @"direct IOKit" : (mode == 6 ? @"direct cross" : (mode == 7 ? @"read/leak matrix" : (mode == 8 ? @"read A p3" : (mode == 9 ? @"metadata matrix" : @"full matrix"))))))));
     self.statusLabel.text = [NSString stringWithFormat:@"running %@...", name];
 
@@ -376,6 +416,7 @@
             self.metaButton.enabled = YES;
             self.fullButton.enabled = YES;
             self.lzButton.enabled = YES;
+            self.ipcButton.enabled = YES;
             [self refreshLastCase];
         });
     });
