@@ -3,7 +3,6 @@
 #include <errno.h>
 #include <mach/mach.h>
 #include <mach/mach_port.h>
-#include <mach/port.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdarg.h>
@@ -78,17 +77,6 @@ static int make_recv_port(mach_port_t *out) {
     return 0;
 }
 
-static uint32_t read_mscount(mach_port_t name) {
-    mach_port_status_t st;
-    mach_msg_type_number_t cnt = MACH_PORT_RECEIVE_STATUS_COUNT;
-    memset(&st, 0, sizeof(st));
-    kern_return_t kr = mach_port_get_attributes((ipc_space_t)mach_task_self(), name,
-                                                MACH_PORT_RECEIVE_STATUS,
-                                                (mach_port_info_t)&st, &cnt);
-    if (kr != KERN_SUCCESS) return 0;
-    return st.mps_mscount;
-}
-
 static kern_return_t request_notify(mach_port_t send, mach_port_t notify, uint32_t sync) {
     mach_port_t prev = MACH_PORT_NULL;
     kern_return_t kr = mach_port_request_notification((ipc_space_t)mach_task_self(), send, 0x1234, sync,
@@ -136,7 +124,9 @@ static kern_return_t send_make_send(mach_port_t dst) {
 static void *sender_thread(void *arg) {
     (void)arg;
     while (!atomic_load(&gStop)) {
-        send_make_send(gTargetSend);
+        if (send_make_send(gTargetSend) == MACH_MSG_SUCCESS) {
+            atomic_fetch_add(&gTargetMscount, 1);
+        }
         atomic_fetch_add(&gSends, 1);
     }
     return NULL;
@@ -177,13 +167,20 @@ static void *notify_thread(void *arg) {
     return NULL;
 }
 
+static _Atomic uint32_t gTargetMscount = 0;
 static _Atomic int gCancelErrLogged = 0;
 
 static void *cancel_thread(void *arg) {
     (void)arg;
     while (!atomic_load(&gStop)) {
+        uint32_t msc = atomic_load(&gTargetMscount);
         kern_return_t c = cancel_notify(gTargetSend);
-        kern_return_t r = request_notify(gTargetSend, gNotifyRecv, read_mscount(gTargetSend) + 1);
+        kern_return_t r = request_notify(gTargetSend, gNotifyRecv, msc + 1);
+        if (r == KERN_INVALID_VALUE) {
+            // The sender advanced the real mscount between our load and the
+            // request; retry one ahead.
+            r = request_notify(gTargetSend, gNotifyRecv, msc + 2);
+        }
         if ((c != KERN_SUCCESS || r != KERN_SUCCESS) && !atomic_exchange(&gCancelErrLogged, 1)) {
             ILog(@"cancel/request error: cancel=%#x request=%#x", c, r);
         }
@@ -201,7 +198,7 @@ static void *grow_thread(void *arg) {
         for (int i = 0; i < batch && n + i < MAX_FILLERS && !atomic_load(&gStop); i++) {
             mach_port_t p = MACH_PORT_NULL;
             if (make_recv_port(&p) != 0) break;
-            kern_return_t kr = request_notify(p, gNotifyRecv, read_mscount(p) + 1);
+            kern_return_t kr = request_notify(p, gNotifyRecv, 2);
             if (kr != KERN_SUCCESS) {
                 mach_port_destroy((ipc_space_t)mach_task_self(), p);
                 break;
@@ -231,7 +228,7 @@ static int calibrate(void) {
         if (n) mach_port_destroy((ipc_space_t)mach_task_self(), n);
         return -1;
     }
-    uint32_t msc = read_mscount(p);
+    uint32_t msc = 1;  // make_recv_port installed one send right
     kern_return_t kr = request_notify(p, n, msc + 1);
     ILog(@"calib: mscount=%u request_notify(sync=%u) = %#x", msc, msc + 1, kr);
     if (kr != KERN_SUCCESS) {
@@ -289,7 +286,8 @@ int run_ipc_racer(int seconds) {
             break;
         }
         gTargetSend = gTargetRecv;
-        request_notify(gTargetSend, gNotifyRecv, read_mscount(gTargetSend) + 1);
+        atomic_store(&gTargetMscount, 1);
+        request_notify(gTargetSend, gNotifyRecv, 2);
 
         atomic_store(&gStop, 0);
         pthread_t senders[SENDER_THREADS], rx, nx, cx, gx;
