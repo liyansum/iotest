@@ -97,26 +97,21 @@ static kern_return_t cancel_notify(mach_port_t send) {
     return kr;
 }
 
-// Send a complex message carrying a MAKE_SEND descriptor for dst.  The
-// descriptor makes a send right in the receiver, bumping dst's mscount; the
-// send-possible notification mark path runs when mscount reaches sync.
+// Send with remote type MAKE_SEND: the kernel makes a send right for dst in
+// the receiver's space, bumping dst's mscount.  The send-possible notification
+// mark path runs when mscount reaches sync.
 static kern_return_t send_make_send(mach_port_t dst) {
     struct {
         mach_msg_header_t hdr;
-        mach_msg_body_t body;
-        mach_msg_port_descriptor_t desc;
+        char body[32];
     } msg;
     memset(&msg, 0, sizeof(msg));
-    msg.hdr.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND, 0) | MACH_MSGH_BITS_COMPLEX;
-    msg.hdr.msgh_size = sizeof(msg);
+    msg.hdr.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_MAKE_SEND, 0);
+    msg.hdr.msgh_size = sizeof(mach_msg_header_t);
     msg.hdr.msgh_remote_port = dst;
     msg.hdr.msgh_local_port = MACH_PORT_NULL;
     msg.hdr.msgh_id = 0x1234;
-    msg.body.msgh_descriptor_count = 1;
-    msg.desc.name = dst;
-    msg.desc.type = MACH_MSG_PORT_DESCRIPTOR;
-    msg.desc.disposition = (uint8_t)MACH_MSG_TYPE_MAKE_SEND;
-    return mach_msg(&msg.hdr, MACH_SEND_MSG | MACH_SEND_TIMEOUT, sizeof(msg), 0,
+    return mach_msg(&msg.hdr, MACH_SEND_MSG | MACH_SEND_TIMEOUT, msg.hdr.msgh_size, 0,
                     MACH_PORT_NULL, 1, MACH_PORT_NULL);
 }
 
@@ -135,18 +130,15 @@ static void *recv_thread(void *arg) {
     (void)arg;
     struct {
         mach_msg_header_t hdr;
-        mach_msg_body_t body;
-        mach_msg_port_descriptor_t desc;
-        char pad[128];
+        char body[64];
     } msg;
     while (!atomic_load(&gStop)) {
         memset(&msg, 0, sizeof(msg));
         kern_return_t kr = mach_msg(&msg.hdr, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0, sizeof(msg),
                                     gTargetRecv, 1, MACH_PORT_NULL);
-        if (kr == MACH_MSG_SUCCESS && (msg.hdr.msgh_bits & MACH_MSGH_BITS_COMPLEX)) {
-            if (msg.body.msgh_descriptor_count >= 1 && msg.desc.name != MACH_PORT_NULL) {
-                mach_port_deallocate((ipc_space_t)mach_task_self(), msg.desc.name);
-            }
+        if (kr == MACH_MSG_SUCCESS && msg.hdr.msgh_remote_port != MACH_PORT_NULL) {
+            // The MAKE_SEND remote type installed a send right in our space.
+            mach_port_deallocate((ipc_space_t)mach_task_self(), msg.hdr.msgh_remote_port);
         }
     }
     return NULL;
