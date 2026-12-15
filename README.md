@@ -1,73 +1,68 @@
-# ScalerProbe
+# ScalerProbe (repurposed: probe9 — iOS 27.3 root-UAF candidates on 27.0.1)
 
-iOS 27.0.1 / 27.2 `AppleM2ScalerCSCDriver` IOSurface region-validation probe.
+iOS 27.0.1 / iPhone 14 Pro (`iPhone15,2`, `t8120`) probe app. The previous
+IOSurfaceAccelerator / LZBITMAP probes were replaced by the probe9 set that
+targets the **27-only XNU fixes** shipped in iOS 27.3 (24C65):
 
-Main probes:
+1. **`kctl_dup`** — `PF_SYSTEM / SYSPROTO_CONTROL` legacy-setup duplicate-unit
+   (`ctl_setup_kctl` 27.2 `0xfffffff00a6e60d0` 319 insn → 27.3 `0xfffffff00a71b0bc`
+   360 insn, new block `0xa71b2cc..0xa71b358`).
+   - 27.0.1/27.2 skip `kcb_find(kctl, unit)` after a `kctl->setup` callback
+     succeeds. 27.3 rejects a second connection whose setup returns a unit that
+     already has a `ctl_cb` in `kctl->kcb_head` (only for kctls with
+     `bind == NULL`): it calls `kctl->disconnect(kctlref, unit, new_userdata)`,
+     clears userdata and returns `EINVAL`.
+   - Reachable target: `com.apple.flow-divert` (non-privileged, `CTL_FLAG_REG_SETUP`,
+     no bind, in-process unit sentinel `sc_unit = 0x0FFFFFFF` → units from
+     `0xFFFF`). Close/connect race on a reused unit leaves an old `ctl_cb` in
+     `kcb_head` while a new connection with the same unit is accepted on 27.0.1.
+   - Probe does: `net.systm.kctl.reg_list` sysctl + `CTLIOCGINFO` name→id sweep +
+     id sweep 1..512 with unit `0` and `0x0FFFFFFF`; then sequential duplicate
+     test (`A = connect(in_unit)` → getsockname `UA`; `B = connect(UA)`), DUP-OK
+     stress, and an 8-worker flow-divert connect/hold/close race that reports
+     `FD-RACE DUP-OBSERVED` when two live sockets share the same assigned unit.
 
-- **LZBITMAP leak (CVE-2026-113910)** — creates a crafted `com.apple.decmpfs`
-  file (type 13, LZBITMAP, copy period 0), sets `UF_COMPRESSED`, and page-ins
-  16 x 64 KiB chunks. On iOS 27.0.1 the kernel decoder copies uninitialized
-  page-pool memory into the file mapping; the app writes it to
-  `Documents/lzbitmap_leak.bin` and logs pointer-looking qwords. Fixed in 27.2.
-- **Run safe test** — one valid 64x64 -> 32x32 transform. Confirms the
-  `IOSurfaceAccelerator` path works and returns a status.
-- **Run full matrix** — crop-rectangle y offsets and compressed/tile plane
-  offsets that the 27.3 `validateCompressedTileBuffers` / `validateBufferRegions`
-  checks reject.
+2. **`vnlink2`** (secondary) — `link(D, newpath)` is the one earlier missing
+   `vnode_link_lock()` path for a directory: `linkat` takes `vnode_link_lock(vp)`
+   on the existing target before authorizing it (so it ends in EPERM for a
+   directory but does hold `VE_LINKCHANGE`/iocount). Raced against `rmdir(D)` on
+   a directory holding only `._*` orphans (`rmdir_remove_orphaned_appleDouble`
+   → `vnode_suspend(D)`), together with `rename`, `unlink`, `open(O_UNIQUE)`.
 
-Before every transform the current case is written to
-`Documents/last_case.txt`. After a panic/reboot, reopen the app or use
-Files > On My iPhone > ScalerProbe to read it.
+3. **`kctl_info`** (safe) — read-only enumeration: `reg_list` entries (id, flags,
+   name, callback VAs), `CTLIOCGINFO` name→id mapping for ~1827 candidate names,
+   id sweep with unit 0 / 0x0FFFFFFF, explicit flow-divert unit checks.
 
-## Build without a Mac (GitHub Actions)
+4. `env`, `vnlink` (safe), `probe8` (risky; old v8 O_UNIQUE churn + id sweep) are
+   kept wired but not in the default queues.
 
-1. Create a GitHub repository with this directory as its root.
-2. Push it. The included workflow builds an unsigned `ScalerProbe.ipa` artifact.
-3. Download the artifact from the Actions run.
-4. On Windows, install Sideloadly (https://sideloadly.io), connect the iPhone,
-   drag `ScalerProbe.ipa` in, sign with your Apple ID, and install.
-5. On the iPhone: Settings > Privacy & Security > Developer Mode > On, reboot,
-   then trust the developer profile under Settings > General > VPN & Device Management.
+## Queues
 
-## Build with a Mac
+- **Run safe queue**: `env` → `vnlink` → `kctl_info` (key `safeIndexV13`)
+- **Run risky queue**: `kctl_dup` → `vnlink2` (key `riskyIndexV34`)
 
-```bash
-brew install xcodegen
-xcodegen generate
-open ScalerProbe.xcodeproj
-```
+Before each risky probe/phase the app writes `Documents/last_case.txt`. If the
+device panics, reopen the app and read it, then use **Resume risky queue**
+(`riskyIndexV34` + `probes.jsonl` resume logic).
 
-Select your team, connect the iPhone, and Run. Or build from the command line:
+## Build (GitHub Actions, no Mac needed)
 
-```bash
-xcodebuild -project ScalerProbe.xcodeproj -scheme ScalerProbe \
-  -sdk iphoneos -configuration Release -derivedDataPath build \
-  DEVELOPMENT_TEAM=<TEAM_ID> build
-```
+`.github/workflows/build.yml` (`macos-latest`, XcodeGen, unsigned build) runs on
+push / `workflow_dispatch`; download the `ScalerProbe-ipa` artifact, sign with
+your Apple ID (Sideloadly / AltStore / Xcode) and install on the iPhone 15,2
+running 27.0.1 or older. `UIFileSharingEnabled` is on: Files → On My iPhone →
+ScalerProbe → `probe.log`, `probes.jsonl`, `last_case.txt`.
 
-## Monitor from Windows
+## Log lines to look for
 
-With `pymobiledevice3` installed:
+- `kctl_info: REG ... name="com.apple.flow-divert" ... flags=0x28[EXT,SETUP] ...`
+- `kctl_info: NAME id=<X> name="com.apple.flow-divert"`
+- `kctl_info: REACH id=<X> in_unit=0x0fffffff assigned=65535 name="com.apple.flow-divert"`
+- `kctl_info: flow-divert connect(explicit unit=65535) -> FAIL ... errno=1`
+- `kctl_dup: DUP-OK id=...` — deterministic duplicate-unit acceptance (27.0.1)
+- `kctl_dup: FD-RACE DUP-OBSERVED unit=...` — close/connect race hit (27.0.1)
+- panic stack in `ctl_setup_kctl` / `flow_divert_kctl_disconnect` / `kcb_find*`
 
-```powershell
-pymobiledevice3 usbmux list
-pymobiledevice3 syslog live
-pymobiledevice3 crash list
-pymobiledevice3 crash pull --dest .
-```
+Analysis notes: `E:\ios-security\_diff_work\kctl_27.3_root_analysis.md`.
 
-Filter syslog for `[case]` or the app name. If the device panics, pull the panic
-log and check for `AppleM2ScalerCSCDriver`, `validateCompressedTileBuffers`, or
-`validateBufferRegions`.
-
-## Test order
-
-1. Run safe test. Confirm `run_scaler_probe(0) = 0`.
-2. Run full matrix. The first crop cases are sequential; `last_case.txt` tells
-   you the last completed case.
-3. If the device panics, reboot, reopen the app, and read `last_case.txt`.
-4. If no panic, the crop layout guesses may not match; move to the compressed
-   plane cases and adjust `IOSurfaceAddressFormat` / `IOSurfaceCompressionType`
-   spellings in `Sources/scaler_trigger.mm`.
-
-Only run this on a device you own.
+Use only on a device you own, with a backup. Risky probes can panic.

@@ -1,425 +1,226 @@
 #import "ViewController.h"
-#import "scaler_trigger.h"
-#import "uaf_trigger.h"
-#import "lzbitmap_probe.h"
-#import "ipc_racer.h"
+#import "ProbeRunner.h"
+#import "ProbeLog.h"
 
 @interface ViewController ()
 @property (nonatomic, strong) UILabel *statusLabel;
-@property (nonatomic, strong) UILabel *lastCaseLabel;
-@property (nonatomic, strong) UIButton *safeButton;
-@property (nonatomic, strong) UIButton *targetedButton;
-@property (nonatomic, strong) UIButton *tileButton;
-@property (nonatomic, strong) UIButton *cropButton;
-@property (nonatomic, strong) UIButton *directButton;
-@property (nonatomic, strong) UIButton *crossButton;
-@property (nonatomic, strong) UIButton *readButton;
-@property (nonatomic, strong) UIButton *readAButton;
-@property (nonatomic, strong) UIButton *metaButton;
-@property (nonatomic, strong) UIButton *exportButton;
-@property (nonatomic, strong) UIButton *fullButton;
-@property (nonatomic, strong) UIButton *uafCalButton;
-@property (nonatomic, strong) UIButton *uafButton;
-@property (nonatomic, strong) UIButton *uafDetectButton;
-@property (nonatomic, strong) UIButton *openProbeButton;
-@property (nonatomic, strong) UIButton *lzButton;
-@property (nonatomic, strong) UIButton *ipcButton;
+@property (nonatomic, strong) UITextView *logView;
 @end
 
 @implementation ViewController
 
 - (void)viewDidLoad {
     [super viewDidLoad];
+    self.title = @"KRWProbe";
     self.view.backgroundColor = [UIColor systemBackgroundColor];
-    self.title = @"Scaler Probe";
-
-    UILabel *title = [[UILabel alloc] init];
-    title.text = @"iOS 27.0.1 AppleM2ScalerCSCDriver probe";
-    title.font = [UIFont boldSystemFontOfSize:18];
-    title.numberOfLines = 0;
-    title.textAlignment = NSTextAlignmentCenter;
 
     UILabel *note = [[UILabel alloc] init];
-    note.text = @"Safe test first. Direct IOKit checks the 420f stride OOB inside plane2. Direct cross removes the absorb plane and checks 8 victim surfaces allocated after the destination. UAF calibrate verifies IOSurfaceRoot selector 17's async contract; the lockdeg test races the notify-registry teardown (public CVE-2026-112477, may panic).\nLZBITMAP leak creates a crafted decmpfs file (CVE-2026-113910) and page-ins it to dump uninitialized kernel pages; fixed in 27.2.\nIPC port-request race targets the ipc_port request table mark/grow/cancel paths (CVE-2026-112507 class, may panic).\nAfter a reboot, check Files > ScalerProbe > last_case.txt, cases.log, uaf.log, lzbitmap.log or ipc.log.";
-    note.font = [UIFont systemFontOfSize:13];
+    note.text = @"iPhone 14 Pro / 27.0.1 research harness. Risky probes can panic. "
+                 "After a reboot, reopen the app and tap Resume.";
+    note.font = [UIFont systemFontOfSize:12];
     note.textColor = [UIColor secondaryLabelColor];
     note.numberOfLines = 0;
-    note.textAlignment = NSTextAlignmentCenter;
 
     self.statusLabel = [[UILabel alloc] init];
-    self.statusLabel.text = @"idle";
-    self.statusLabel.font = [UIFont monospacedSystemFontOfSize:13 weight:UIFontWeightRegular];
+    self.statusLabel.font = [UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightRegular];
     self.statusLabel.numberOfLines = 0;
-    self.statusLabel.textAlignment = NSTextAlignmentCenter;
+    self.statusLabel.textColor = [UIColor labelColor];
 
-    self.lastCaseLabel = [[UILabel alloc] init];
-    self.lastCaseLabel.font = [UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightRegular];
-    self.lastCaseLabel.numberOfLines = 0;
-    self.lastCaseLabel.textAlignment = NSTextAlignmentLeft;
+    self.logView = [[UITextView alloc] init];
+    self.logView.editable = NO;
+    self.logView.selectable = YES;
+    self.logView.font = [UIFont monospacedSystemFontOfSize:10 weight:UIFontWeightRegular];
+    self.logView.backgroundColor = [UIColor secondarySystemBackgroundColor];
+    self.logView.textContainerInset = UIEdgeInsetsMake(6, 6, 6, 6);
+    self.logView.layer.cornerRadius = 8;
+    self.logView.clipsToBounds = YES;
 
-    self.safeButton = [UIButton buttonWithType:UIButtonTypeSystem];
-    [self.safeButton setTitle:@"Run safe test" forState:UIControlStateNormal];
-    [self.safeButton addTarget:self action:@selector(runSafe) forControlEvents:UIControlEventTouchUpInside];
+    UIStackView *buttons = [[UIStackView alloc] initWithArrangedSubviews:@[
+        [self button:@"Run safe diagnostics" action:@selector(runSafe)],
+        [self button:@"Run risky queue (may panic)" action:@selector(runRisky)],
+        [self button:@"Resume risky queue" action:@selector(runRisky)],
+        [self button:@"Run ANE HWX probe (may panic)" action:@selector(runANE)],
+        [self button:@"Skip next risky probe" action:@selector(skipRisky)],
+        [self button:@"Skip next ANE probe" action:@selector(skipANE)],
+        [self button:@"Reset queue state" action:@selector(resetState)],
+        [self button:@"Share probe.log" action:@selector(shareLog)],
+        [self button:@"Share all logs (zip)" action:@selector(shareAllLogs)],
+    ]];
+    buttons.axis = UILayoutConstraintAxisVertical;
+    buttons.spacing = 8;
 
-    self.targetedButton = [UIButton buttonWithType:UIButtonTypeSystem];
-    [self.targetedButton setTitle:@"Run field sweep (big dest)" forState:UIControlStateNormal];
-    [self.targetedButton addTarget:self action:@selector(runTargeted) forControlEvents:UIControlEventTouchUpInside];
-
-    self.tileButton = [UIButton buttonWithType:UIButtonTypeSystem];
-    [self.tileButton setTitle:@"Run tile targeted" forState:UIControlStateNormal];
-    [self.tileButton addTarget:self action:@selector(runTileTargeted) forControlEvents:UIControlEventTouchUpInside];
-
-    self.cropButton = [UIButton buttonWithType:UIButtonTypeSystem];
-    [self.cropButton setTitle:@"Run crop 0x100000" forState:UIControlStateNormal];
-    [self.cropButton addTarget:self action:@selector(runCrop100000) forControlEvents:UIControlEventTouchUpInside];
-
-    self.directButton = [UIButton buttonWithType:UIButtonTypeSystem];
-    [self.directButton setTitle:@"Run direct IOKit" forState:UIControlStateNormal];
-    [self.directButton addTarget:self action:@selector(runDirect) forControlEvents:UIControlEventTouchUpInside];
-
-    self.crossButton = [UIButton buttonWithType:UIButtonTypeSystem];
-    [self.crossButton setTitle:@"Run direct cross-surface" forState:UIControlStateNormal];
-    [self.crossButton addTarget:self action:@selector(runCross) forControlEvents:UIControlEventTouchUpInside];
-
-    self.readButton = [UIButton buttonWithType:UIButtonTypeSystem];
-    [self.readButton setTitle:@"Run read/leak matrix" forState:UIControlStateNormal];
-    [self.readButton addTarget:self action:@selector(runReadMatrix) forControlEvents:UIControlEventTouchUpInside];
-
-    self.readAButton = [UIButton buttonWithType:UIButtonTypeSystem];
-    [self.readAButton setTitle:@"Run read A (1024 + p3 4096)" forState:UIControlStateNormal];
-    [self.readAButton addTarget:self action:@selector(runReadA) forControlEvents:UIControlEventTouchUpInside];
-
-    self.metaButton = [UIButton buttonWithType:UIButtonTypeSystem];
-    [self.metaButton setTitle:@"Run metadata matrix" forState:UIControlStateNormal];
-    [self.metaButton addTarget:self action:@selector(runMetadata) forControlEvents:UIControlEventTouchUpInside];
-
-    self.exportButton = [UIButton buttonWithType:UIButtonTypeSystem];
-    [self.exportButton setTitle:@"Export logs" forState:UIControlStateNormal];
-    [self.exportButton addTarget:self action:@selector(exportLogs) forControlEvents:UIControlEventTouchUpInside];
-
-    self.fullButton = [UIButton buttonWithType:UIButtonTypeSystem];
-    [self.fullButton setTitle:@"Run full matrix (may panic)" forState:UIControlStateNormal];
-    [self.fullButton addTarget:self action:@selector(confirmFull) forControlEvents:UIControlEventTouchUpInside];
-
-    self.uafCalButton = [UIButton buttonWithType:UIButtonTypeSystem];
-    [self.uafCalButton setTitle:@"UAF calibrate (selector 17, no race)" forState:UIControlStateNormal];
-    [self.uafCalButton addTarget:self action:@selector(runUafCal) forControlEvents:UIControlEventTouchUpInside];
-
-    self.uafButton = [UIButton buttonWithType:UIButtonTypeSystem];
-    [self.uafButton setTitle:@"Run IOSurface UAF lockdeg (may panic)" forState:UIControlStateNormal];
-    [self.uafButton addTarget:self action:@selector(confirmUaf) forControlEvents:UIControlEventTouchUpInside];
-
-    self.uafDetectButton = [UIButton buttonWithType:UIButtonTypeSystem];
-    [self.uafDetectButton setTitle:@"UAF detect (post-close wake port)" forState:UIControlStateNormal];
-    [self.uafDetectButton addTarget:self action:@selector(runUafDetect) forControlEvents:UIControlEventTouchUpInside];
-
-    self.openProbeButton = [UIButton buttonWithType:UIButtonTypeSystem];
-    [self.openProbeButton setTitle:@"Kext open probe (AVD/AVE)" forState:UIControlStateNormal];
-    [self.openProbeButton addTarget:self action:@selector(runOpenProbe) forControlEvents:UIControlEventTouchUpInside];
-
-    self.lzButton = [UIButton buttonWithType:UIButtonTypeSystem];
-    [self.lzButton setTitle:@"LZBITMAP leak (CVE-2026-113910)" forState:UIControlStateNormal];
-    [self.lzButton addTarget:self action:@selector(runLzbitmap) forControlEvents:UIControlEventTouchUpInside];
-
-    self.ipcButton = [UIButton buttonWithType:UIButtonTypeSystem];
-    [self.ipcButton setTitle:@"IPC port-request race (may panic)" forState:UIControlStateNormal];
-    [self.ipcButton addTarget:self action:@selector(confirmIpcRace) forControlEvents:UIControlEventTouchUpInside];
-
-    UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:
-                          @[ title, note, self.statusLabel, self.lzButton, self.ipcButton, self.safeButton, self.targetedButton, self.tileButton, self.cropButton, self.directButton, self.crossButton, self.readButton, self.readAButton, self.metaButton, self.uafCalButton, self.uafButton, self.uafDetectButton, self.openProbeButton, self.exportButton, self.fullButton, self.lastCaseLabel ]];
-    stack.axis = UILayoutConstraintAxisVertical;
-    stack.spacing = 16;
-    stack.translatesAutoresizingMaskIntoConstraints = NO;
-
-    self.navigationItem.rightBarButtonItem =
-        [[UIBarButtonItem alloc] initWithTitle:@"Export"
-                                         style:UIBarButtonItemStylePlain
-                                        target:self
-                                        action:@selector(exportLogs)];
-
-    UIScrollView *scroll = [[UIScrollView alloc] initWithFrame:CGRectZero];
-    scroll.translatesAutoresizingMaskIntoConstraints = NO;
-    scroll.alwaysBounceVertical = YES;
-    [self.view addSubview:scroll];
-    [scroll addSubview:stack];
-
-    UILayoutGuide *frame = scroll.frameLayoutGuide;
-    UILayoutGuide *content = scroll.contentLayoutGuide;
+    // The button list is taller than the screen on iPhone 14 Pro.  Put it in
+    // its own scroll view so buttons never overlap or become untappable.
+    UIScrollView *buttonScroll = [[UIScrollView alloc] init];
+    buttonScroll.translatesAutoresizingMaskIntoConstraints = NO;
+    buttonScroll.showsVerticalScrollIndicator = YES;
+    buttonScroll.alwaysBounceVertical = YES;
+    [buttonScroll addSubview:buttons];
+    buttons.translatesAutoresizingMaskIntoConstraints = NO;
     [NSLayoutConstraint activateConstraints:@[
-        [scroll.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
-        [scroll.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
-        [scroll.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor],
-        [scroll.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
-
-        [stack.leadingAnchor constraintEqualToAnchor:content.leadingAnchor constant:20],
-        [stack.trailingAnchor constraintEqualToAnchor:content.trailingAnchor constant:-20],
-        [stack.topAnchor constraintEqualToAnchor:content.topAnchor constant:24],
-        [stack.bottomAnchor constraintEqualToAnchor:content.bottomAnchor constant:-24],
-        [stack.widthAnchor constraintEqualToAnchor:frame.widthAnchor constant:-40],
+        [buttons.leadingAnchor constraintEqualToAnchor:buttonScroll.contentLayoutGuide.leadingAnchor],
+        [buttons.trailingAnchor constraintEqualToAnchor:buttonScroll.contentLayoutGuide.trailingAnchor],
+        [buttons.topAnchor constraintEqualToAnchor:buttonScroll.contentLayoutGuide.topAnchor],
+        [buttons.bottomAnchor constraintEqualToAnchor:buttonScroll.contentLayoutGuide.bottomAnchor],
+        [buttons.widthAnchor constraintEqualToAnchor:buttonScroll.frameLayoutGuide.widthAnchor],
     ]];
 
-    [self refreshLastCase];
+    UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[
+        note, self.statusLabel, buttonScroll, self.logView
+    ]];
+    stack.axis = UILayoutConstraintAxisVertical;
+    stack.spacing = 12;
+    stack.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.view addSubview:stack];
+
+    UILayoutGuide *guide = self.view.safeAreaLayoutGuide;
+    [NSLayoutConstraint activateConstraints:@[
+        [stack.leadingAnchor constraintEqualToAnchor:guide.leadingAnchor constant:16],
+        [stack.trailingAnchor constraintEqualToAnchor:guide.trailingAnchor constant:-16],
+        [stack.topAnchor constraintEqualToAnchor:guide.topAnchor constant:12],
+        [stack.bottomAnchor constraintEqualToAnchor:guide.bottomAnchor constant:-12],
+        [buttonScroll.heightAnchor constraintEqualToConstant:260],
+        [self.logView.heightAnchor constraintGreaterThanOrEqualToConstant:220],
+    ]];
+
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(logUpdated:)
+                                                 name:ProbeLogDidUpdateNotification
+                                               object:nil];
+    [self refresh];
 }
 
-- (void)refreshLastCase {
-    NSArray *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
-    NSString *path = [docs.firstObject stringByAppendingPathComponent:@"last_case.txt"];
-    NSString *s = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:NULL];
-    self.lastCaseLabel.text = s.length ? [@"last case:\n" stringByAppendingString:s] : @"last case: (none)";
+- (UIButton *)button:(NSString *)title action:(SEL)action {
+    UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
+    [b setTitle:title forState:UIControlStateNormal];
+    b.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightMedium];
+    b.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
+    b.backgroundColor = [UIColor tertiarySystemFillColor];
+    b.layer.cornerRadius = 8;
+    b.contentEdgeInsets = UIEdgeInsetsMake(10, 12, 10, 12);
+    [b addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    return b;
+}
+
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+}
+
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    [self refresh];
+}
+
+- (void)logUpdated:(NSNotification *)note {
+    [self refresh];
+}
+
+- (void)refresh {
+    self.statusLabel.text = [[ProbeRunner shared] status];
+    self.logView.text = [[ProbeLog shared] tail:300];
+    if (self.logView.text.length > 0) {
+        [self.logView scrollRangeToVisible:NSMakeRange(self.logView.text.length - 1, 1)];
+    }
 }
 
 - (void)runSafe {
-    [self runProbe:0];
+    [[ProbeRunner shared] runSafeQueue];
+    [self refresh];
 }
 
-- (void)runTargeted {
-    [self runProbe:1];
+- (void)runRisky {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Run risky queue?"
+        message:@"These probes may panic or hang the device (AVE params, IGMP UAF, IOSurface UAF, Scaler tile, spec revoke). "
+                 "Progress is saved; after reboot reopen the app and resume."
+        preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Run" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+        [[ProbeRunner shared] runRiskyQueue];
+        [self refresh];
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
 }
 
-- (void)runTileTargeted {
-    [self runProbe:3];
+- (void)runANE {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Run ANE HWX probe?"
+        message:@"Loads a precompiled BEEFFACE ANE model through _ANEModel/_ANEClient. "
+                 "The patched variants target the iOS 27.0.1 AppleH11ANEInterface getMachoSectionInfo bug "
+                 "and may panic. Progress is saved; reopen the app to resume."
+        preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Run" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+        [[ProbeRunner shared] runANEQueue];
+        [self refresh];
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
 }
 
-- (void)runCrop100000 {
-    [self runProbe:4];
+- (void)skipRisky {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Skip next risky probe?"
+        message:@"Use this after a reboot when a probe keeps repeating or hangs. It only advances the saved index; "
+                 "it does not stop a probe that is already running. Force-quit first if the queue is active."
+        preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Skip" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+        [[ProbeRunner shared] skipRisky];
+        [self refresh];
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
 }
 
-- (void)runDirect {
-    [self runProbe:5];
+- (void)skipANE {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Skip next ANE probe?"
+        message:@"Advances the saved ANE queue index. Use after a panic/hang if the same ANE probe repeats."
+        preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Skip" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+        [[ProbeRunner shared] skipANE];
+        [self refresh];
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
 }
 
-- (void)runCross {
-    [self runProbe:6];
+- (void)resetState {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Reset queue state?"
+        message:@"This clears the safe/risky/ANE resume indexes. Logs are kept."
+        preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Reset" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+        [[ProbeRunner shared] reset];
+        [self refresh];
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
 }
 
-- (void)runReadMatrix {
-    [self runProbe:7];
-}
-
-- (void)runReadA {
-    [self runProbe:8];
-}
-
-- (void)runMetadata {
-    [self runProbe:9];
-}
-
-- (void)exportLogs {
-    NSArray *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
-    NSString *dir = docs.firstObject;
-    NSMutableArray *items = [NSMutableArray array];
-    for (NSString *name in @[ @"cases.log", @"last_case.txt", @"uaf.log", @"uaf_last.txt", @"lzbitmap.log", @"lzbitmap_last.txt", @"lzbitmap_leak.bin", @"ipc.log", @"ipc_last.txt" ]) {
-        NSString *p = [dir stringByAppendingPathComponent:name];
-        if ([[NSFileManager defaultManager] fileExistsAtPath:p]) {
-            [items addObject:[NSURL fileURLWithPath:p]];
-        }
-    }
-    if (items.count == 0) {
-        UIAlertController *a = [UIAlertController alertControllerWithTitle:@"No logs"
-                                                                   message:@"cases.log / last_case.txt not found."
-                                                            preferredStyle:UIAlertControllerStyleAlert];
-        [a addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
-        [self presentViewController:a animated:YES completion:nil];
-        return;
-    }
-    UIActivityViewController *vc = [[UIActivityViewController alloc] initWithActivityItems:items
-                                                                     applicationActivities:nil];
-    if (vc.popoverPresentationController) {
-        vc.popoverPresentationController.sourceView = self.view;
-        vc.popoverPresentationController.sourceRect = self.view.bounds;
-    }
+- (void)shareLog {
+    NSURL *url = [NSURL fileURLWithPath:[[ProbeLog shared] logPath]];
+    UIActivityViewController *vc = [[UIActivityViewController alloc] initWithActivityItems:@[ url ] applicationActivities:nil];
+    vc.popoverPresentationController.sourceView = self.view;
+    vc.popoverPresentationController.sourceRect = self.view.bounds;
     [self presentViewController:vc animated:YES completion:nil];
 }
 
-- (void)confirmFull {
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Full matrix"
-                                                                   message:@"This will exercise malformed crop layouts and may panic the device. Continue?"
-                                                            preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Run" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
-        [self runProbe:2];
-    }]];
-    [self presentViewController:alert animated:YES completion:nil];
-}
-
-- (void)runUafCal {
-    [self runUaf:0];
-}
-
-- (void)runUafDetect {
-    [self runUaf:3];
-}
-
-- (void)runOpenProbe {
-    [self runUaf:4];
-}
-
-- (void)runLzbitmap {
-    self.lzButton.enabled = NO;
-    self.ipcButton.enabled = NO;
-    self.safeButton.enabled = NO;
-    self.targetedButton.enabled = NO;
-    self.tileButton.enabled = NO;
-    self.cropButton.enabled = NO;
-    self.directButton.enabled = NO;
-    self.crossButton.enabled = NO;
-    self.readButton.enabled = NO;
-    self.readAButton.enabled = NO;
-    self.metaButton.enabled = NO;
-    self.fullButton.enabled = NO;
-    self.uafCalButton.enabled = NO;
-    self.uafButton.enabled = NO;
-    self.uafDetectButton.enabled = NO;
-    self.openProbeButton.enabled = NO;
-    self.statusLabel.text = @"running LZBITMAP leak (64 pages + kernel spray)...";
-
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        int r = run_lzbitmap_probe(64);
-        dispatch_async(dispatch_get_main_queue(), ^{
-            self.statusLabel.text = [NSString stringWithFormat:@"run_lzbitmap_probe(64) = %d\nleak: Documents/lzbitmap_leak.bin", r];
-            self.safeButton.enabled = YES;
-            self.targetedButton.enabled = YES;
-            self.tileButton.enabled = YES;
-            self.cropButton.enabled = YES;
-            self.directButton.enabled = YES;
-            self.crossButton.enabled = YES;
-            self.readButton.enabled = YES;
-            self.readAButton.enabled = YES;
-            self.metaButton.enabled = YES;
-            self.fullButton.enabled = YES;
-            self.uafCalButton.enabled = YES;
-            self.uafButton.enabled = YES;
-            self.uafDetectButton.enabled = YES;
-            self.openProbeButton.enabled = YES;
-            self.lzButton.enabled = YES;
-            self.ipcButton.enabled = YES;
-            [self refreshLastCase];
-        });
-    });
-}
-
-- (void)confirmIpcRace {
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"IPC port-request race"
-                                                                   message:@"Races the send-possible notification mark path against request-table grow/cancel. This targets the CVE-2026-112507 class (ipc_port request table) and may panic the device. Continue?"
-                                                            preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Run" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
-        [self runIpcRace];
-    }]];
-    [self presentViewController:alert animated:YES completion:nil];
-}
-
-- (void)runIpcRace {
-    NSArray *buttons = @[ self.lzButton, self.ipcButton, self.safeButton, self.targetedButton,
-                          self.tileButton, self.cropButton, self.directButton, self.crossButton,
-                          self.readButton, self.readAButton, self.metaButton, self.fullButton,
-                          self.uafCalButton, self.uafButton, self.uafDetectButton, self.openProbeButton ];
-    for (UIButton *b in buttons) b.enabled = NO;
-    self.statusLabel.text = @"running IPC port-request race (40s)...";
-
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        int r = run_ipc_racer(20);
-        dispatch_async(dispatch_get_main_queue(), ^{
-            self.statusLabel.text = [NSString stringWithFormat:@"run_ipc_racer(20) = %d\nlogs: ipc.log / ipc_last.txt", r];
-            for (UIButton *b in buttons) b.enabled = YES;
-            [self refreshLastCase];
-        });
-    });
-}
-
-- (void)confirmUaf {
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"IOSurface UAF (lockdeg)"
-                                                                   message:@"Registers selector 17, hammers IOSurfaceLock/Unlock, then closes the connection to race the notify-registry teardown. This is the public CVE-2026-112477 trigger and may panic the device. Continue?"
-                                                            preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Run" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
-        [self runUaf:1];
-    }]];
-    [self presentViewController:alert animated:YES completion:nil];
-}
-
-- (void)runUaf:(int)mode {
-    self.safeButton.enabled = NO;
-    self.targetedButton.enabled = NO;
-    self.tileButton.enabled = NO;
-    self.cropButton.enabled = NO;
-    self.directButton.enabled = NO;
-    self.crossButton.enabled = NO;
-    self.readButton.enabled = NO;
-    self.readAButton.enabled = NO;
-    self.metaButton.enabled = NO;
-    self.fullButton.enabled = NO;
-    self.uafCalButton.enabled = NO;
-    self.uafButton.enabled = NO;
-    self.uafDetectButton.enabled = NO;
-    self.openProbeButton.enabled = NO;
-    self.lzButton.enabled = NO;
-    self.ipcButton.enabled = NO;
-    NSString *uafName = mode == 0 ? @"UAF calibrate"
-                       : (mode == 3 ? @"UAF detect (state machine + post-close)"
-                       : (mode == 4 ? @"kext open probe (AVD/AVE)" : @"IOSurface UAF lockdeg"));
-    self.statusLabel.text = [NSString stringWithFormat:@"running %@...", uafName];
-
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        int r = run_uaf_probe(mode);
-        dispatch_async(dispatch_get_main_queue(), ^{
-            self.statusLabel.text = [NSString stringWithFormat:@"run_uaf_probe(%d) = %d", mode, r];
-            self.safeButton.enabled = YES;
-            self.targetedButton.enabled = YES;
-            self.tileButton.enabled = YES;
-            self.cropButton.enabled = YES;
-            self.directButton.enabled = YES;
-            self.crossButton.enabled = YES;
-            self.readButton.enabled = YES;
-            self.readAButton.enabled = YES;
-            self.metaButton.enabled = YES;
-            self.fullButton.enabled = YES;
-            self.uafCalButton.enabled = YES;
-            self.uafButton.enabled = YES;
-            self.uafDetectButton.enabled = YES;
-            self.openProbeButton.enabled = YES;
-            self.lzButton.enabled = YES;
-            self.ipcButton.enabled = YES;
-            [self refreshLastCase];
-        });
-    });
-}
-
-- (void)runProbe:(int)mode {
-    self.safeButton.enabled = NO;
-    self.targetedButton.enabled = NO;
-    self.tileButton.enabled = NO;
-    self.cropButton.enabled = NO;
-    self.directButton.enabled = NO;
-    self.crossButton.enabled = NO;
-    self.readButton.enabled = NO;
-    self.readAButton.enabled = NO;
-    self.metaButton.enabled = NO;
-    self.fullButton.enabled = NO;
-    self.lzButton.enabled = NO;
-    self.ipcButton.enabled = NO;
-    NSString *name = mode == 0 ? @"safe test" : (mode == 1 ? @"field sweep" : (mode == 3 ? @"tile targeted" : (mode == 4 ? @"crop 0x100000" : (mode == 5 ? @"direct IOKit" : (mode == 6 ? @"direct cross" : (mode == 7 ? @"read/leak matrix" : (mode == 8 ? @"read A p3" : (mode == 9 ? @"metadata matrix" : @"full matrix"))))))));
-    self.statusLabel.text = [NSString stringWithFormat:@"running %@...", name];
-
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        int r = run_scaler_probe(mode);
-        dispatch_async(dispatch_get_main_queue(), ^{
-            self.statusLabel.text = [NSString stringWithFormat:@"run_scaler_probe(%d) = %d", mode, r];
-            self.safeButton.enabled = YES;
-            self.targetedButton.enabled = YES;
-            self.tileButton.enabled = YES;
-            self.cropButton.enabled = YES;
-            self.directButton.enabled = YES;
-            self.crossButton.enabled = YES;
-            self.readButton.enabled = YES;
-            self.readAButton.enabled = YES;
-            self.metaButton.enabled = YES;
-            self.fullButton.enabled = YES;
-            self.lzButton.enabled = YES;
-            self.ipcButton.enabled = YES;
-            [self refreshLastCase];
-        });
-    });
+- (void)shareAllLogs {
+    UIDevice *dev = [UIDevice currentDevice];
+    NSString *info = [NSString stringWithFormat:
+        @"device=%@ system=%@ %@\nprocess=%@\nstatus=%@\n",
+        dev.model, dev.systemName, dev.systemVersion,
+        NSProcessInfo.processInfo.processName,
+        [[ProbeRunner shared] status]];
+    NSString *zip = [[ProbeLog shared] exportZipWithInfo:info];
+    if (!zip) {
+        UIAlertController *a = [UIAlertController alertControllerWithTitle:@"Export failed"
+            message:@"Could not create the log zip."
+            preferredStyle:UIAlertControllerStyleAlert];
+        [a addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+        [self presentViewController:a animated:YES completion:nil];
+        return;
+    }
+    NSURL *url = [NSURL fileURLWithPath:zip];
+    UIActivityViewController *vc = [[UIActivityViewController alloc] initWithActivityItems:@[ url ] applicationActivities:nil];
+    vc.popoverPresentationController.sourceView = self.view;
+    vc.popoverPresentationController.sourceRect = self.view.bounds;
+    [self presentViewController:vc animated:YES completion:nil];
 }
 
 @end
