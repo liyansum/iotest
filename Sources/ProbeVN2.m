@@ -28,6 +28,10 @@
 
 #import <Foundation/Foundation.h>
 #import <pthread.h>
+#include <errno.h>
+#ifndef ENOTCAPABLE
+#define ENOTCAPABLE 107
+#endif
 #import <unistd.h>
 #import <fcntl.h>
 #import <errno.h>
