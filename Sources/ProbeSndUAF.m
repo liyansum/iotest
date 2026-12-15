@@ -1454,7 +1454,12 @@ void ProbeSndReclaim(void) {
     uint64_t flip_min = ~0ull, flip_max = 0, flip_sum = 0;
     int flip_n = 0;
     for (int i = 0; i < 16; i++) {
-        int u = snd_make_udp(&dst, 1, 1, NULL, NULL);
+        /* NO IP_OPTIONS here: calibration closes right after the flip
+         * (provider udp_output unlocked window). With IP_OPTIONS this close
+         * itself races ip_insertoptions and panics before the reclaim race
+         * even starts. opt==NULL keeps that close harmless. Also wait 1ms
+         * before close so provider's ip_output_list has finished. */
+        int u = snd_make_udp(&dst, 0, 1, NULL, NULL);
         if (u < 0) break;
         uint8_t tok[64];
         size_t tl = 0;
@@ -1497,6 +1502,7 @@ void ProbeSndReclaim(void) {
         } else {
             [[ProbeLog shared] log:@"snduafR: calib %d no flip within 3ms", i];
         }
+        usleep(1000);
         close(u);
         usleep(2000);
     }
