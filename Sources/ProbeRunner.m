@@ -28,7 +28,7 @@
 }
 
 - (NSArray<NSString *> *)riskyNames {
-    return @[ @"snduaf" ];
+    return @[ @"sndreclaim" ];
 }
 
 - (NSArray<NSString *> *)aneNames {
@@ -178,6 +178,7 @@ static NSString *QueueResetPath(void) {
     if ([name isEqualToString:@"kctl_dup"])    { ProbeKctlDup(); return; }
     if ([name isEqualToString:@"vnlink2"])     { ProbeVNLink2(); return; }
     if ([name isEqualToString:@"snduaf"])      { ProbeSndUAF(); return; }
+    if ([name isEqualToString:@"sndreclaim"])  { ProbeSndReclaim(); return; }
     [[ProbeLog shared] log:@"unknown probe %@", name];
 }
 

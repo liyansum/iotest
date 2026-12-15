@@ -9,5 +9,6 @@ void ProbeKctlInfo(void);
 void ProbeKctlDup(void);
 void ProbeVNLink2(void);
 void ProbeSndUAF(void);
+void ProbeSndReclaim(void);
 
 NS_ASSUME_NONNULL_END
