@@ -698,7 +698,7 @@ void ProbeSndUAF(void) {
                 ssize_t c3 = sendto(su, cpay, 5, 0, (struct sockaddr *)&dst, sizeof dst);
                 int ce3 = errno;
                 [[ProbeLog shared] log:@"snduaf: C0 after 100ms: SO_ERROR=%d token_get ret=%d errno=%d(%s) sendto(5)->%zd errno=%d(%s)",
-                    soerr, tgr, tge, strerror(tge), c3, ce3, strerror(ce3));
+                    soerr, tgr, tge, strerror(tge), c3, ce3, strerror(ce3)];
                 (void)snd_drain_kfd(kfd);
             }
             close(su);
