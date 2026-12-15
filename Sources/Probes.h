@@ -8,5 +8,6 @@ void ProbeVNLinkRace(void);
 void ProbeKctlInfo(void);
 void ProbeKctlDup(void);
 void ProbeVNLink2(void);
+void ProbeSndUAF(void);
 
 NS_ASSUME_NONNULL_END
