@@ -367,13 +367,13 @@ void ProbeKctlInfo(void) {
                 uint32_t U2 = 0; int ce2 = 0;
                 int fd2 = p9_connect_unit(fd_id, P9_FD_SENTINEL, &U2, &ce2);
                 [[ProbeLog shared] log:@"kctl_info: flow-divert second connect -> %s assigned=%u errno=%d (distinct=%d)",
-                    fd2 >= 0 ? "OK" : "FAIL", U2, ce2, (fd2 >= 0 && U2 != U));
+                    fd2 >= 0 ? "OK" : "FAIL", U2, ce2, (fd2 >= 0 && U2 != U)];
                 if (fd2 >= 0) close(fd2);
                 // third: explicit reuse of first unit
                 uint32_t U3 = 0; int ce3 = 0;
                 int fd3 = p9_connect_unit(fd_id, U, &U3, &ce3);
                 [[ProbeLog shared] log:@"kctl_info: flow-divert connect(explicit unit=%u) -> %s assigned=%u errno=%d(%s)",
-                    U, fd3 >= 0 ? "OK" : "FAIL", U3, ce3, strerror(ce3));
+                    U, fd3 >= 0 ? "OK" : "FAIL", U3, ce3, strerror(ce3)];
                 if (fd3 >= 0) close(fd3);
                 close(fd);
             }
