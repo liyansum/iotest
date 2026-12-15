@@ -138,7 +138,9 @@ static int p9_sock(void) {
     return socket(PF_SYSTEM, SOCK_DGRAM, SYSPROTO_CONTROL);
 }
 
-// returns fd>=0 on success; *out_unit = assigned sc_unit (from getsockname)
+// returns fd>=0 on success; *out_unit = assigned sc_unit.
+// kern_control only implements pru_peeraddr (getpeername), NOT getsockname:
+// getsockname() returns EOPNOTSUPP on PF_SYSTEM/SYSPROTO_CONTROL sockets.
 static int p9_connect_unit(uint32_t cid, uint32_t unit_in, uint32_t *out_unit, int *out_err) {
     int fd = p9_sock();
     if (fd < 0) {
@@ -164,10 +166,10 @@ static int p9_connect_unit(uint32_t cid, uint32_t unit_in, uint32_t *out_unit, i
     socklen_t gl = sizeof got;
     memset(&got, 0, sizeof got);
     if (out_unit) {
-        if (getsockname(fd, (struct sockaddr *)&got, &gl) == 0) {
+        if (getpeername(fd, (struct sockaddr *)&got, &gl) == 0 && gl >= 16) {
             *out_unit = got.sc_unit;
         } else {
-            *out_unit = 0xFFFFFFFFu;
+            *out_unit = 0xFFFFFFFEu;
         }
     }
     if (out_err) *out_err = 0;
@@ -398,7 +400,7 @@ struct p9_target {
 
 static atomic_int g_p9_stop;
 static atomic_int g_p9_ok, g_p9_err;
-static atomic_int g_p9_dup;
+static atomic_int g_p9_dup, g_p9_dup_log;
 static pthread_mutex_t g_p9_mtx = PTHREAD_MUTEX_INITIALIZER;
 struct p9_slot { int used; int fd; uint32_t unit; };
 static struct p9_slot g_p9_slots[P9_FD_WORKERS];
@@ -418,24 +420,35 @@ static void *p9_fd_worker(void *p) {
         atomic_fetch_add(&g_p9_ok, 1);
         int dup_with = -1; uint32_t dup_unit = 0;
         pthread_mutex_lock(&g_p9_mtx);
-        for (int j = 0; j < P9_FD_WORKERS; j++) {
-            if (j == idx) continue;
-            if (g_p9_slots[j].used && g_p9_slots[j].unit == U) {
-                dup_with = g_p9_slots[j].fd; dup_unit = U;
-                break;
+        if (U < 0xFFFFFFFEu) {
+            for (int j = 0; j < P9_FD_WORKERS; j++) {
+                if (j == idx) continue;
+                if (g_p9_slots[j].used && g_p9_slots[j].unit == U) {
+                    dup_with = g_p9_slots[j].fd; dup_unit = U;
+                    break;
+                }
             }
         }
         g_p9_slots[idx].used = 1; g_p9_slots[idx].fd = fd; g_p9_slots[idx].unit = U;
         pthread_mutex_unlock(&g_p9_mtx);
         if (dup_with >= 0) {
             atomic_fetch_add(&g_p9_dup, 1);
-            [[ProbeLog shared] log:@"kctl_dup: FD-RACE DUP-OBSERVED unit=%u newfd=%d oldfd=%d", dup_unit, fd, dup_with];
+            int dl = atomic_fetch_add(&g_p9_dup_log, 1);
+            if (dl < 16) {
+                [[ProbeLog shared] log:@"kctl_dup: FD-RACE DUP-OBSERVED unit=%u newfd=%d oldfd=%d", dup_unit, fd, dup_with];
+            }
         }
         usleep((useconds_t)(1 + (rand() % 60)));
+        // Keep the slot published across close(fd): the 27.0.1 bug window is
+        // inside close() (flow_divert_kctl_disconnect frees the unit before
+        // ctl_disconnect removes the old ctl_cb from kcb_head).  A concurrent
+        // connect that is assigned U while this close is still running will see
+        // this slot and report DUP-OBSERVED.  Only after close() returns (old
+        // ctl_cb definitely unlinked) is the slot released.
+        close(fd);
         pthread_mutex_lock(&g_p9_mtx);
         g_p9_slots[idx].used = 0; g_p9_slots[idx].fd = -1; g_p9_slots[idx].unit = 0;
         pthread_mutex_unlock(&g_p9_mtx);
-        close(fd);
     }
     return NULL;
 }
@@ -601,6 +614,7 @@ void ProbeKctlDup(void) {
         for (int j = 0; j < P9_FD_WORKERS; j++) { g_p9_slots[j].used = 0; g_p9_slots[j].fd = -1; g_p9_slots[j].unit = 0; }
         atomic_store(&g_p9_stop, 0);
         atomic_store(&g_p9_ok, 0); atomic_store(&g_p9_err, 0); atomic_store(&g_p9_dup, 0);
+        atomic_store(&g_p9_dup_log, 0);
         pthread_t th[P9_FD_WORKERS]; int nth = 0;
         struct p9_worker_arg args[P9_FD_WORKERS];
         for (int j = 0; j < P9_FD_WORKERS; j++) {
