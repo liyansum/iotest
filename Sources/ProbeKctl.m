@@ -400,9 +400,18 @@ struct p9_target {
 
 static atomic_int g_p9_stop;
 static atomic_int g_p9_ok, g_p9_err;
-static atomic_int g_p9_dup, g_p9_dup_log;
+static atomic_int g_p9_dup_open, g_p9_dup_strong, g_p9_dup_weak, g_p9_dup_log;
 static pthread_mutex_t g_p9_mtx = PTHREAD_MUTEX_INITIALIZER;
-struct p9_slot { int used; int fd; uint32_t unit; };
+// state: 0 = free, 1 = open (held, not yet closing), 2 = inside close() syscall,
+//        3 = close() returned, slot not yet cleared (ordinary reuse is possible here)
+struct p9_slot {
+    atomic_int state;
+    int fd;
+    uint32_t unit;
+    double conn_start;
+    double conn_end;
+    double close_start;
+};
 static struct p9_slot g_p9_slots[P9_FD_WORKERS];
 
 struct p9_worker_arg { int idx; uint32_t fd_id; };
@@ -412,42 +421,81 @@ static void *p9_fd_worker(void *p) {
     int idx = a->idx;
     while (!atomic_load(&g_p9_stop)) {
         int ce = 0; uint32_t U = 0;
+        double tc0 = p9_now();
         int fd = p9_connect_unit(a->fd_id, P9_FD_SENTINEL, &U, &ce);
+        double tc1 = p9_now();
         if (fd < 0) {
             atomic_fetch_add(&g_p9_err, 1);
             continue;
         }
         atomic_fetch_add(&g_p9_ok, 1);
-        int dup_with = -1; uint32_t dup_unit = 0;
+        // cls: 1 = same unit while the other socket is still OPEN (unit should not
+        //          be free at all -> strongest anomaly)
+        //      2 = other fd is inside close() and this connect started after the
+        //          other close started (whole socket()+connect() inside close window)
+        //      3 = other fd is inside close(), connect started before it (weaker)
+        //      0 = none.  state==3 collisions are ignored (legit post-close reuse).
+        int cls = 0;
+        int other_fd = -1; uint32_t other_unit = 0;
+        double c0_us = 0, c1_us = 0, chk_us = 0;
         pthread_mutex_lock(&g_p9_mtx);
         if (U < 0xFFFFFFFEu) {
+            double tn = p9_now();
             for (int j = 0; j < P9_FD_WORKERS; j++) {
                 if (j == idx) continue;
-                if (g_p9_slots[j].used && g_p9_slots[j].unit == U) {
-                    dup_with = g_p9_slots[j].fd; dup_unit = U;
+                int st = atomic_load(&g_p9_slots[j].state);
+                if (st != 1 && st != 2) continue;
+                if (g_p9_slots[j].unit != U) continue;
+                if (st == 1) {
+                    cls = 1; other_fd = g_p9_slots[j].fd; other_unit = U;
+                    c0_us = c1_us = chk_us = 0;
                     break;
+                }
+                int c = (tc0 > g_p9_slots[j].close_start) ? 2 : 3;
+                if (cls == 0 || c < cls) {
+                    double cs = g_p9_slots[j].close_start;
+                    cls = c;
+                    other_fd = g_p9_slots[j].fd; other_unit = U;
+                    c0_us = (tc0 - cs) * 1e6;
+                    c1_us = (tc1 - cs) * 1e6;
+                    chk_us = (tn - cs) * 1e6;
                 }
             }
         }
-        g_p9_slots[idx].used = 1; g_p9_slots[idx].fd = fd; g_p9_slots[idx].unit = U;
+        atomic_store(&g_p9_slots[idx].state, 1);
+        g_p9_slots[idx].fd = fd; g_p9_slots[idx].unit = U;
+        g_p9_slots[idx].conn_start = tc0; g_p9_slots[idx].conn_end = tc1;
+        g_p9_slots[idx].close_start = 0;
         pthread_mutex_unlock(&g_p9_mtx);
-        if (dup_with >= 0) {
-            atomic_fetch_add(&g_p9_dup, 1);
+
+        if (cls != 0) {
+            if (cls == 1) atomic_fetch_add(&g_p9_dup_open, 1);
+            else if (cls == 2) atomic_fetch_add(&g_p9_dup_strong, 1);
+            else atomic_fetch_add(&g_p9_dup_weak, 1);
             int dl = atomic_fetch_add(&g_p9_dup_log, 1);
-            if (dl < 16) {
-                [[ProbeLog shared] log:@"kctl_dup: FD-RACE DUP-OBSERVED unit=%u newfd=%d oldfd=%d", dup_unit, fd, dup_with];
+            if (dl < 24) {
+                [[ProbeLog shared] log:@"kctl_dup: DUP[%s] unit=%u newfd=%d oldfd=%d conn_start=%+.1fus conn_end=%+.1fus check=%+.1fus after_old_close_start",
+                    cls == 1 ? "OTHER-OPEN" : (cls == 2 ? "STRONG-IN-CLOSE" : "WEAK-IN-CLOSE"),
+                    other_unit, fd, other_fd, c0_us, c1_us, chk_us];
             }
         }
+
         usleep((useconds_t)(1 + (rand() % 60)));
-        // Keep the slot published across close(fd): the 27.0.1 bug window is
-        // inside close() (flow_divert_kctl_disconnect frees the unit before
-        // ctl_disconnect removes the old ctl_cb from kcb_head).  A concurrent
-        // connect that is assigned U while this close is still running will see
-        // this slot and report DUP-OBSERVED.  Only after close() returns (old
-        // ctl_cb definitely unlinked) is the slot released.
-        close(fd);
+
         pthread_mutex_lock(&g_p9_mtx);
-        g_p9_slots[idx].used = 0; g_p9_slots[idx].fd = -1; g_p9_slots[idx].unit = 0;
+        g_p9_slots[idx].close_start = p9_now();
+        atomic_store(&g_p9_slots[idx].state, 2);
+        pthread_mutex_unlock(&g_p9_mtx);
+
+        close(fd);
+
+        // Mark close returned *before* taking the mutex: a concurrent connect that
+        // sees state 3 may be ordinary post-close unit reuse and must not count.
+        atomic_store(&g_p9_slots[idx].state, 3);
+
+        pthread_mutex_lock(&g_p9_mtx);
+        atomic_store(&g_p9_slots[idx].state, 0);
+        g_p9_slots[idx].fd = -1; g_p9_slots[idx].unit = 0; g_p9_slots[idx].close_start = 0;
         pthread_mutex_unlock(&g_p9_mtx);
     }
     return NULL;
@@ -611,10 +659,15 @@ void ProbeKctlDup(void) {
     // 4) Phase C: flow-divert close/connect race (sentinel units)
     if (fd_id > 0) {
         p9_write_last(@"kctl_dup: phaseC flow-divert race");
-        for (int j = 0; j < P9_FD_WORKERS; j++) { g_p9_slots[j].used = 0; g_p9_slots[j].fd = -1; g_p9_slots[j].unit = 0; }
+        for (int j = 0; j < P9_FD_WORKERS; j++) {
+            atomic_store(&g_p9_slots[j].state, 0);
+            g_p9_slots[j].fd = -1; g_p9_slots[j].unit = 0; g_p9_slots[j].close_start = 0;
+            g_p9_slots[j].conn_start = 0; g_p9_slots[j].conn_end = 0;
+        }
         atomic_store(&g_p9_stop, 0);
-        atomic_store(&g_p9_ok, 0); atomic_store(&g_p9_err, 0); atomic_store(&g_p9_dup, 0);
-        atomic_store(&g_p9_dup_log, 0);
+        atomic_store(&g_p9_ok, 0); atomic_store(&g_p9_err, 0);
+        atomic_store(&g_p9_dup_open, 0); atomic_store(&g_p9_dup_strong, 0);
+        atomic_store(&g_p9_dup_weak, 0); atomic_store(&g_p9_dup_log, 0);
         pthread_t th[P9_FD_WORKERS]; int nth = 0;
         struct p9_worker_arg args[P9_FD_WORKERS];
         for (int j = 0; j < P9_FD_WORKERS; j++) {
@@ -629,14 +682,16 @@ void ProbeKctlDup(void) {
             double tl = p9_now();
             if (tl - tlast >= 4.0) {
                 tlast = tl;
-                [[ProbeLog shared] log:@"kctl_dup: phaseC t=%.0fs ok=%d err=%d dup_obs=%d",
-                    tl - t0, atomic_load(&g_p9_ok), atomic_load(&g_p9_err), atomic_load(&g_p9_dup)];
+                [[ProbeLog shared] log:@"kctl_dup: phaseC t=%.0fs ok=%d err=%d dup_open=%d dup_strong=%d dup_weak=%d",
+                    tl - t0, atomic_load(&g_p9_ok), atomic_load(&g_p9_err),
+                    atomic_load(&g_p9_dup_open), atomic_load(&g_p9_dup_strong), atomic_load(&g_p9_dup_weak)];
             }
         }
         atomic_store(&g_p9_stop, 1);
         for (int j = 0; j < nth; j++) pthread_join(th[j], NULL);
-        [[ProbeLog shared] log:@"kctl_dup: phaseC done ok=%d err=%d dup_obs=%d",
-            atomic_load(&g_p9_ok), atomic_load(&g_p9_err), atomic_load(&g_p9_dup)];
+        [[ProbeLog shared] log:@"kctl_dup: phaseC done ok=%d err=%d dup_open=%d dup_strong=%d dup_weak=%d",
+            atomic_load(&g_p9_ok), atomic_load(&g_p9_err),
+            atomic_load(&g_p9_dup_open), atomic_load(&g_p9_dup_strong), atomic_load(&g_p9_dup_weak)];
     } else {
         [[ProbeLog shared] log:@"kctl_dup: phaseC skipped (flow-divert id unresolved)"];
     }
