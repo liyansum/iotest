@@ -975,6 +975,7 @@ static void *snd_flipper_thread(void *arg) {
     pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
 #endif
     int seen = 0;
+    int flip_logged_once = 0;
     for (;;) {
         int req;
         for (;;) {
@@ -1022,7 +1023,8 @@ static void *snd_flipper_thread(void *arg) {
                         if (i == 0) { rs0 = r; se0 = (r == 0) ? 0 : errno; }
                     }
                 }
-                if (pass == 0) {
+                if (!flip_logged_once) {
+                    flip_logged_once = 1;
                     [[ProbeLog shared] log:@"snduafR6: flipper fd0 clear_ret=%d errno=%d set_ret=%d errno=%d n=%d",
                         rc0, re0, rs0, se0, n];
                 }
